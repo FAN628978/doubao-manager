@@ -63,6 +63,7 @@ def ensure_schema(db) -> None:
                 delivery_error TEXT DEFAULT '',
                 archived_at TEXT DEFAULT '',
                 avoid_account_id TEXT DEFAULT '',
+                excluded_account_id TEXT DEFAULT '',
                 bypass_processing_limit INTEGER DEFAULT 0,
                 extension_binding_token TEXT DEFAULT '',
                 operator_takeover INTEGER DEFAULT 0,
@@ -157,6 +158,8 @@ def ensure_schema(db) -> None:
             ("archived_at", "TEXT DEFAULT ''"),
             # 复制/重试产生的任务在分配账号时避开这里记录的账号（原任务用过的账号）。
             ("avoid_account_id", "TEXT DEFAULT ''"),
+            # “换号自动执行”按任务排除原账号，重派和服务重启后仍生效。
+            ("excluded_account_id", "TEXT DEFAULT ''"),
             # 交给调度器的时刻：排队任务在拿到名额前状态仍是 queued，靠它区分
             # “还没人工放行”和“已放行、正在等名额/账号”（见 start_worker）。
             ("dispatched_at", "TEXT DEFAULT ''"),

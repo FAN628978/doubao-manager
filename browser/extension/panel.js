@@ -15,6 +15,8 @@
   function createPanel(host) {
     let actionHandler = null;
     let renderSignature = "";
+    let currentJobId = "";
+    let nextTaskPending = false;
     const shadow = host.attachShadow({mode: "open"});
     const style = document.createElement("link");
     style.rel = "stylesheet";
@@ -32,6 +34,88 @@
         <footer data-role="feedback">扩展不会影响后台自动任务</footer>
       </section>`;
     shadow.appendChild(root);
+    const timer = document.createElement("span");
+    timer.className = "db-next-timer";
+    timer.innerHTML = `
+      <label title="所有任务共用一个倒计时，每轮执行一个排队任务"><input type="checkbox" role="switch">全局定时</label>
+      <input type="number" aria-label="倒计时秒数" min="1" max="86400" step="1" value="60" required>
+      <span>秒</span>`;
+    const toggle = timer.querySelector('[role="switch"]');
+    const seconds = timer.querySelector('[type="number"]');
+    let sharedTimer = null;
+    let timerWrites = Promise.resolve();
+    let savingToggle = false;
+    const nextButton = () => root.querySelector('[data-task-action="next_task"]');
+    function updateNextControls() {
+      const button = nextButton();
+      if (button) button.disabled = nextTaskPending || button.dataset.baseDisabled === "true";
+      toggle.disabled = !sharedTimer || savingToggle;
+      seconds.disabled = !sharedTimer || toggle.checked || savingToggle;
+    }
+    function displayCountdown() {
+      if (!sharedTimer?.enabled || !timer.isConnected) return;
+      const interval = sharedTimer.interval_seconds;
+      const remaining = Math.ceil((sharedTimer.deadline_ms - Date.now()) / 1000);
+      seconds.value = String(remaining > 0 ? remaining : interval + remaining % interval);
+    }
+    function applyTimer(value) {
+      if (value && sharedTimer && value.revision < sharedTimer.revision) return;
+      sharedTimer = value;
+      if (savingToggle) return;
+      toggle.checked = Boolean(value?.enabled);
+      if (toggle.checked) displayCountdown();
+      else seconds.value = String(value?.interval_seconds ?? 60);
+      updateNextControls();
+    }
+    setInterval(displayCountdown, 250);
+    async function runNextTask() {
+      if (!actionHandler || nextButton()?.disabled !== false || nextTaskPending) return;
+      nextTaskPending = true;
+      updateNextControls();
+      try {
+        await actionHandler("next_task", "", currentJobId);
+      } finally {
+        nextTaskPending = false;
+        updateNextControls();
+      }
+    }
+    async function saveTimer(patch) {
+      const changingToggle = "enabled" in patch;
+      if (changingToggle) savingToggle = true;
+      updateNextControls();
+      try {
+        const request = timerWrites.then(async () => {
+          const result = await chrome.runtime.sendMessage({type: "timer.update", patch});
+          if (result != null) return result;
+          // Older cached workers only recognize the original task actions.
+          return chrome.runtime.sendMessage({
+            type: "task.action", action: "dispatch", jobId: "__next_task_timer__" + JSON.stringify(patch)
+          });
+        });
+        timerWrites = request.catch(() => {});
+        const result = await request;
+        if (!result?.ok) throw new Error(result?.error || "无法保存全局定时设置");
+        applyTimer(result.data);
+      } catch (error) {
+        root.querySelector('[data-role="feedback"]').textContent = error.message;
+      } finally {
+        if (changingToggle) savingToggle = false;
+        applyTimer(sharedTimer);
+      }
+    }
+    seconds.addEventListener("change", () => {
+      if (seconds.validity.valid && seconds.valueAsNumber !== sharedTimer?.interval_seconds) {
+        saveTimer({interval_seconds: seconds.valueAsNumber});
+      }
+    });
+    toggle.addEventListener("change", () => {
+      if (toggle.checked && !seconds.reportValidity()) {
+        toggle.checked = false;
+        seconds.focus();
+        return;
+      }
+      saveTimer({enabled: toggle.checked});
+    });
     const collapse = root.querySelector('[data-action="collapse"]');
     root.querySelector('[data-action="settings"]').addEventListener("click", () => {
       chrome.runtime.sendMessage({type: "settings.open"}, () => void chrome.runtime.lastError);
@@ -56,8 +140,9 @@
       root.querySelectorAll("[data-task-action]").forEach(button => {
         button.addEventListener("click", () => {
           if (button.disabled || !actionHandler) return;
+          if (button.dataset.taskAction === "next_task") return runNextTask();
           const preset = root.querySelector('[data-role="confirmation-preset"]');
-          actionHandler(button.dataset.taskAction, preset?.value || "", button);
+          actionHandler(button.dataset.taskAction, preset?.value || "", currentJobId);
         });
       });
     };
@@ -65,6 +150,7 @@
       root,
       setActionHandler(handler) { actionHandler = handler; },
       renderWaiting(message) {
+        currentJobId = "";
         renderSignature = "";
         root.classList.remove("is-loading");
         root.querySelector('[data-role="status"]').textContent = "未绑定任务";
@@ -73,6 +159,7 @@
       renderTask(task) {
         const signature = JSON.stringify(task);
         if (signature === renderSignature) return;
+        currentJobId = task.job_id;
         renderSignature = signature;
         root.classList.remove("is-loading");
         const redownloading = task.recall_state === "recalling" && task.status === "downloaded";
@@ -89,12 +176,16 @@
             ${action.enabled ? "" : "disabled"} title="${escapeHtml(action.enabled ? action.confirm : action.reason)}">
             <i>${index + 1}</i><span>${escapeHtml(action.label)}</span>
           </button>`).join("");
-        const controls = (task.manual_controls || []).map(control => `
+        const controls = (task.manual_controls || []).map(control => {
+          const button = `
           <button type="button" class="db-manual-control" data-task-action="${escapeHtml(control.key)}"
             data-base-disabled="${!control.enabled}" ${control.enabled ? "" : "disabled"}
-            title="${escapeHtml(control.enabled ? control.confirm : control.reason)}">${escapeHtml(control.label)}</button>`).join("");
+            title="${escapeHtml(control.enabled ? control.confirm : control.reason)}">${escapeHtml(control.label)}</button>`;
+          return control.key === "next_task" ? `<div class="db-next-row">${button}</div>` : button;
+        }).join("");
         const events = (task.events || []).slice(-5).reverse().map(event => `
           <li><time>${escapeHtml(formatTime(event.timestamp))}</time><span>${escapeHtml(event.message)}</span></li>`).join("");
+        const timerFocus = timer.contains(shadow.activeElement) ? shadow.activeElement : null;
         root.querySelector('[data-role="content"]').innerHTML = `
           <div class="db-task-title"><b>${escapeHtml(task.task_name || task.shot_id || task.job_id)}</b><span>${escapeHtml(mode)}</span></div>
           <dl class="db-task-meta">
@@ -111,6 +202,10 @@
           </section>
           <details class="db-task-events" ${error ? "open" : ""}><summary>最近操作记录</summary><ul>${events || "<li><span>暂无操作记录</span></li>"}</ul></details>`;
         bindTaskButtons();
+        root.querySelector(".db-next-row")?.appendChild(timer);
+        if (task.next_task_timer?.revision !== sharedTimer?.revision) applyTimer(task.next_task_timer);
+        updateNextControls();
+        timerFocus?.focus({preventScroll: true});
         this.feedback(redownloading
           ? "正在从当前任务绑定的网页重新下载并校验视频…"
           : task.recall_state === "recalling"

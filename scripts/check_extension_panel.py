@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -22,6 +23,8 @@ from doubao_manager.chrome_runtime import extension_launch_args, resolve_project
 
 TOKENS = {"token-a-" + "a" * 36: ("job-a", "账号 A"), "token-b-" + "b" * 36: ("job-b", "账号 B")}
 POSTS: list[str] = []
+EMPTY_QUEUE = threading.Event()
+TIMER = {"enabled": False, "interval_seconds": 60, "deadline_ms": 0, "revision": 0}
 
 
 def payload(token: str) -> dict:
@@ -29,7 +32,8 @@ def payload(token: str) -> dict:
     labels = ["提交素材", "确认发送", "发送确认语", "下载视频", "推送服务器"]
     keys = ["prepare", "send", "confirm", "download", "push"]
     return {
-        "job_id": job_id, "next_task_job_id": "job-next",
+        "job_id": job_id, "next_task_job_id": "" if EMPTY_QUEUE.is_set() else "job-next",
+        "next_task_timer": TIMER.copy(),
         "account_id": account, "account_name": account,
         "project_id": f"project-{job_id[-1]}", "episode_id": "ep01", "shot_id": "shot01",
         "task_name": f"分镜 {job_id}", "status": "awaiting_manual_send", "submit_mode": "manual",
@@ -55,7 +59,7 @@ def payload(token: str) -> dict:
                 "reason": "", "confirm": "确认换号自动执行？",
             },
             {
-                "key": "next_task", "label": "下一个任务", "enabled": True,
+                "key": "next_task", "label": "下一个任务", "enabled": not EMPTY_QUEUE.is_set(),
                 "reason": "", "confirm": "确认取出下一个任务？",
             },
         ],
@@ -73,6 +77,19 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"detail": "not found"}).encode()
             self.send_response(404)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_PATCH(self):  # noqa: N802
+        assert self.path == "/api/settings/next-task-timer"
+        patch = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        TIMER.update(patch)
+        TIMER["deadline_ms"] = int((time.time() + TIMER["interval_seconds"]) * 1000) if TIMER["enabled"] else 0
+        TIMER["revision"] += 1
+        body = json.dumps(TIMER).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -140,6 +157,7 @@ async def verify_context(playwright, executable: Path, profile: str, api_base: s
     ]:
         assert label in first_text
     if not restarted:
+        await first.bring_to_front()
         expected_posts = [
             "/api/v1/videos/generations/job-a/prepare-manual",
             "/api/v1/videos/generations/job-a/send?confirm_send=true",
@@ -162,6 +180,31 @@ async def verify_context(playwright, executable: Path, profile: str, api_base: s
                     break
                 await first.wait_for_timeout(100)
         assert POSTS == expected_posts, POSTS
+        timer = first.get_by_role("switch", name="定时")
+        seconds = first.get_by_role("spinbutton", name="倒计时秒数")
+        assert not await timer.is_checked()
+        await seconds.fill("0")
+        await timer.click()
+        assert not await timer.is_checked()
+        await seconds.fill("2")
+        await timer.check()
+        await first.wait_for_function(
+            """document.querySelector('#doubao-manager-extension-root').shadowRoot
+            .querySelector('.db-next-timer [type=number]').value === '1'""",
+            polling=50,
+        )
+        await second.locator('[role="switch"]:checked').wait_for()
+        assert TIMER["enabled"] and TIMER["interval_seconds"] == 2
+        await first.reload()
+        await first.locator('[role="switch"]:checked').wait_for()
+        EMPTY_QUEUE.set()
+        await second.bring_to_front()
+        await second.locator('[data-task-action="next_task"]:disabled').wait_for()
+        await second.get_by_role("switch", name="全局定时").uncheck()
+        await first.locator('[role="switch"]:not(:checked)').wait_for()
+        assert not TIMER["enabled"] and await seconds.input_value() == "2"
+        EMPTY_QUEUE.clear()
+        assert POSTS == expected_posts, "标签页只显示全局倒计时；派发由服务端负责"
         assert await first.locator(
             "#doubao-manager-extension-root"
         ).locator('[data-role="confirm"]').count() == 0
@@ -200,7 +243,7 @@ async def check() -> None:
     finally:
         server.shutdown()
         server.server_close()
-    print("[OK] 多账号、多标签页、页面刷新、浏览器重启和面板关闭隔离验收通过")
+    print("[OK] 全局倒计时跨任务同步、刷新恢复及原有面板验收通过")
 
 
 if __name__ == "__main__":

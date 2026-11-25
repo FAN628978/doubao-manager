@@ -9,8 +9,7 @@ from pathlib import Path
 
 SETTING_KEYS = (
     "accepting_tasks",
-    "auto_dispatch_enabled",
-    "auto_dispatch_interval_seconds",
+    "next_task_timer",
     "auto_switch_on_exception",
     "default_confirmation_preset_id",
     "ignore_quota_check",

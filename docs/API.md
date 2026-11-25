@@ -68,9 +68,11 @@ POST /api/v1/videos/generations/{job_id}/copy?confirm_copy=true
 POST /api/v1/videos/generations/{job_id}/restart-auto
 ```
 
-该操作保留原任务 ID，先结算原账号的额度占用，再清空原账号并进入自动分配流程，获取处理名额后选择当日剩余额度最大的可用账号并自动执行，不判断本地额度是否足够。自动执行方式会保存，排队重派或服务重启后仍然生效；暂无可用账号时保持排队并自动重试。
+该操作保留原任务 ID，先结算原账号的额度占用，再清空原账号并进入自动分配流程，获取处理名额后从原账号以外的可用账号中选择当日剩余额度最大的账号并自动执行，不判断本地额度是否足够。原账号仅在本任务的自动分配中排除，不影响其他任务使用该账号。自动执行方式和排除规则会保存，排队重派或服务重启后仍然生效；没有其他可用账号时保持排队并自动重试。
 
 网页面板手动点击“下一个任务”调用 `POST /api/v1/videos/generations/{job_id}/dispatch-next`：取出最早排队的其他任务，包括已自动放行但正在等待并发名额的任务，固定改为自动执行且不受全局并发数量限制；仍保留任务原有账号选择和同一账号串行规则，不判断本地额度是否足够。自动执行设置及并发豁免会保存，排队重派或服务重启后仍生效；显式重置任务时清除并发豁免，已手动放行的排队任务不会被重复选取。
+
+“全局定时”由本地管理服务统一计时。管理台与扩展通过 `PATCH /api/settings/next-task-timer` 修改开关 `enabled` 或周期 `interval_seconds`（1 至 86400 秒，默认 60 秒）。每个已绑定任务的解析结果均包含同一份 `next_task_timer`，其中 `deadline_ms` 是下一次派发的 Unix 毫秒时间戳。到点从全队列放行一个任务，空队列跳过本轮。手动放行成功会重新计时。关闭任务页后服务继续计时，服务重启会恢复已保存的设置，错过多个周期时最多补派一个任务。
 
 ---
 
@@ -96,7 +98,7 @@ Content-Type: multipart/form-data
 | `shot_name` | string | 可选 | 空 | 镜头名称，≤120 字 |
 | `task_name` | string | 可选 | 空 | 调用方显示名称，≤160 字；H3 使用统一格式 `项目 / 集数 / 镜头`，不参与生成幂等指纹 |
 | `idempotency_key` | string | 可选 | 空 | 幂等键，1～128 字；重复调用不会重复建单 |
-| `auto_start` | bool | 可选 | 本地“自动调度”设置 | `true` 建单后直接进入调度；`false` 只进“待处理”，之后用 `/generations/{id}/dispatch` 放行（或 `/start`）。为兼容旧调用，显式同时传 `submit_mode=manual` 时仍只排队 |
+| `auto_start` | bool | 可选 | `false` | `true` 建单后直接进入调度；`false` 先排队，等待全局定时或用 `/generations/{id}/dispatch` 放行（或 `/start`）。为兼容旧调用，显式同时传 `submit_mode=manual` 时仍只排队 |
 | `submit_mode` | string | 可选 | 本地“自动执行”设置（默认关闭） | `auto`：进入调度后脚本自动点击发送并完成后续流程；`manual`：进入调度后只准备页面与素材，等待人工发送。`/dispatch` 只放行，不改变该值。H3 不传此字段，由本地管理台“任务设置”决定 |
 
 自动任务下载归档后，如提交时同时提供 `result_push_url` 和 `result_push_token`，会自动把视频推送回服务器；推送失败只记录 `delivery_state=failed` 和下次建议重试时间，任务仍保持 `downloaded` 并保留本地归档视频，不会退回 `needs_review`。人工任务仍保留分步处理和手动推送流程。
@@ -160,7 +162,7 @@ H3/外部系统 POST 建单（模式由本地设置）        → status=queued�
 
 要点：
 
-- 本地“自动调度”和“自动执行”是独立设置：前者决定是否立即放行，后者决定放行后自动发送还是等待人工发送。显式调用 `/dispatch`（“进入调度”）只放行，不会把 `manual` 任务改成 `auto`。为兼容旧 API 调用，调用方显式传 `submit_mode=manual` 时即使同时传 `auto_start=true` 仍先进入 `queued`；本地设置则支持“自动调度 + 人工发送”组合。
+- 默认新建任务先排队，开启“全局定时”后按间隔逐个自动执行。显式调用 `/dispatch`（“进入调度”）只放行，不会把 `manual` 任务改成 `auto`。为兼容旧 API 调用，调用方显式传 `submit_mode=manual` 时即使同时传 `auto_start=true` 仍先进入 `queued`。
 - 本地“异常自动换号”通过 `GET/PUT /api/settings/auto-switch-on-exception` 配置。开启后，执行任务首次遇到异常会关闭原账号窗口、解除原账号并按原参数换号自动执行；同一轮最多自动换号一次，再次异常进入人工处理，避免无限重试。
 - **重新发送沿用原任务 ID**：`/resend` 不会新建 job，旧的 `web_page_url`、`result_card_index` 和结果绑定会被清空，重新准备页面。之后 `/recall` 只认这次新页面，因此“关联下载以重新发送的网页为准”。同一天内重发复用已有额度占用，不重复占用。
 - **人工判定失败是最终裁决**：`/mark-failed` 把任务置为 `failed`、错误码 `MANUAL_CONFIRMED_FAILED`，并释放额度占用；H3 收到该错误码后显示失败、停止等待。判定后仍可 `/resend`，但 H3 需要手动召回才会恢复轮询。
@@ -172,7 +174,7 @@ H3/外部系统 POST 建单（模式由本地设置）        → status=queued�
 - 管理台“下载视频”使用 `/recall?force_redownload=true`；即使任务已经归档，也会重新从任务页面定位并下载结果、成功后覆盖旧文件。重新下载不会改变任务状态，仍保持 `downloaded`；进度可通过 `GET /api/jobs` 的 `recall_state=recalling` 观察。重新下载失败时保留原归档文件和 `downloaded` 状态。
 - 如果页面仍停在“确认生成”提示，`recall` 返回 `needs_review` / `CONFIRM_REQUIRED`；先在网页完成确认或使用“发送确认语”，再点一次“关联下载”。
 - 归档成功后 `result_source=manual_web_link`；额度从占用转为已消耗。若始终取不回，可用管理台“复查归档”手工导入 MP4，`result_source=human_verified_upload`。
-- 想恢复全自动：在本地管理台同时开启“自动调度”和“自动执行”。H3 保持只提交任务内容；本地服务接收后自动执行，成功归档后自动回推服务器。
+- 想恢复全自动：在本地管理台或任务面板开启“全局定时”。H3 只提交任务内容，本地服务到点逐个执行，成功归档后自动回推服务器。
 
 ---
 

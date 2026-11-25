@@ -35,7 +35,7 @@ def test_auto_restart_after_verification_reuses_original_job(tmp_path, monkeypat
     calls = []
 
     async def fake_browser(account_id):
-        assert account_id == "account_1"
+        assert account_id in ("account_1", "account_2")
         return account_id
 
     async def fake_perform(_ctx, req, _assets, target, _status, _page_url, _binding,
@@ -68,7 +68,7 @@ def test_auto_restart_after_verification_reuses_original_job(tmp_path, monkeypat
         })
         assert created.status_code == 202, created.text
         job_id = created.json()["id"]
-        started = client.post(f"/api/v1/videos/generations/{job_id}/restart-auto")
+        started = client.post(f"/api/v1/videos/generations/{job_id}/start")
         assert started.status_code == 200, started.text
         state = started.json()
         for _ in range(100):
@@ -79,6 +79,11 @@ def test_auto_restart_after_verification_reuses_original_job(tmp_path, monkeypat
         assert state["status"] == "needs_review"
         assert state["web"]["error_code"] == "VERIFICATION_REQUIRED"
         assert bridge.state.video_prepared_pages[job_id] is review_page
+        with application.db() as conn:
+            conn.execute(
+                "INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
+                ("account_2", "账号二", "", str(tmp_path / "p2"), "2026-01-02"),
+            )
 
         # 重新自动执行由用户决定，不按异常类型限制。
         with application.db() as conn:
@@ -96,11 +101,12 @@ def test_auto_restart_after_verification_reuses_original_job(tmp_path, monkeypat
             time.sleep(0.02)
         assert state["id"] == job_id
         assert state["status"] == "downloaded"
+        assert state["account_id"] == "account_2"
         assert review_page.closed
         assert calls == ["auto", "auto"]
 
 
-def test_auto_restart_uses_largest_remainder_even_for_original_account(
+def test_auto_restart_excludes_original_account_and_closes_its_window(
     tmp_path, monkeypatch
 ):
     monkeypatch.setenv("DOUBAO_TEST_MODE", "1")
@@ -193,18 +199,18 @@ def test_auto_restart_uses_largest_remainder_even_for_original_account(
 
         assert state["id"] == jobid
         assert state["status"] == "downloaded", state
-        assert state["account_id"] == "account_1"
+        assert state["account_id"] == "account_2"
         assert browser_actions[:2] == [
             ("close", "account_1"),
-            ("open", "account_1"),
+            ("open", "account_2"),
         ]
 
     with application.db() as conn:
         old_quota = web_api.quota_summary(conn, "account_1")
         new_quota = web_api.quota_summary(conn, "account_2")
-    assert old_quota["consumed_seconds"] == 4
+    assert old_quota["consumed_seconds"] == 0
     assert old_quota["reserved_seconds"] == 0
-    assert new_quota["consumed_seconds"] == 0
+    assert new_quota["consumed_seconds"] == 4
 
 
 def test_retry_clones_unfinished_job_and_selects_another_account(tmp_path, monkeypatch):

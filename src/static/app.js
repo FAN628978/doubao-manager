@@ -1,6 +1,6 @@
 ﻿const state = { accounts: [], jobs: [], stats: {}, submitMode: 'manual', processingLimit: 0, jobSection: 'processing', jobSubgroup: '', selectedJobIds: new Set(), lastJobCheckIndex: -1, bulkJobAction: null, bulkProgress: null, confirmationPresets: [], confirmJobId: null, confirmJobIds: [], confirmPresetReturn: false, editingPresetId: null, uploadJobId: null, activeView: 'overview' };
   state.autoDispatchEnabled=false;
-  state.autoDispatchIntervalSeconds=5;
+  state.autoDispatchIntervalSeconds=60;
   state.scheduledDispatchEnabled=false;
   state.scheduledDispatchTime='02:00';
   state.scheduledDispatchLastDate='';
@@ -151,7 +151,7 @@
     try{
       const res=await fetch(url,opts);
       let data;try{data=await res.json()}catch{data={}}
-      if(!res.ok)throw new Error(data.detail||`请求失败 (${res.status})`);
+      if(!res.ok){const error=new Error(data.detail||`请求失败 (${res.status})`);error.status=res.status;throw error;}
       endButtonFeedback(feedback,true);
       return data;
     }catch(error){
@@ -161,11 +161,11 @@
   }
   function switchView(name){state.activeView=name;document.querySelector('.page').classList.toggle('jobs-wide',name==='jobs');document.querySelectorAll('.view').forEach(v=>v.classList.add('hidden'));$('view-'+name).classList.remove('hidden');document.querySelectorAll('.nav-btn').forEach(b=>b.classList.toggle('active',b.dataset.view===name));$('crumbName').textContent=viewNames[name]||name;renderCurrent();}
   document.querySelectorAll('.nav-btn').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.view)));
-  function openModal(id){if(id==='jobModal')fillAccountSelect();if(id==='webModal'){$('webAccount').innerHTML=accountOptions('','自动分配（进入处理前）');const dispatch=state.autoDispatchEnabled?'自动进入调度':'先进入待处理',execution=state.submitMode==='auto'?'自动执行':'准备后等待人工发送';$('webSubmitModeHint').textContent=`当前设置：${dispatch}，${execution}。`;syncWebMode();}if(id==='accountModal'){syncAccountNameInput('account');prefillAccountName();}$(id).classList.add('show');}
+  function openModal(id){if(id==='jobModal')fillAccountSelect();if(id==='webModal'){$('webAccount').innerHTML=accountOptions('','自动分配（进入处理前）');const dispatch=state.autoDispatchEnabled?'按全局倒计时放行':'先进入待处理',execution=(state.autoDispatchEnabled || state.submitMode==='auto')?'自动执行':'准备后等待人工发送';$('webSubmitModeHint').textContent=`当前设置：${dispatch}，${execution}。`;syncWebMode();}if(id==='accountModal'){syncAccountNameInput('account');prefillAccountName();}$(id).classList.add('show');}
   function closeModal(id){$(id).classList.remove('show');}
   document.querySelectorAll('.modal-backdrop').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){if(el.id==='confirmationPresetsModal')closeConfirmationPresets();else el.classList.remove('show')}}));
   let refreshing=null;
-  async function loadState(){const [accounts,jobs,stats,settings,acceptanceSettings,dispatchSettings,dispatchIntervalSettings,scheduledDispatchSettings,modelSettings,limitSettings,autoSwitchSettings]=await Promise.all([api('/api/accounts'),api('/api/jobs'),api('/api/stats'),api('/api/settings/video-submit-mode'),api('/api/settings/task-acceptance'),api('/api/settings/auto-dispatch'),api('/api/settings/auto-dispatch-interval'),api('/api/settings/scheduled-dispatch'),api('/api/settings/video-models'),api('/api/settings/processing-limit'),api('/api/settings/auto-switch-on-exception')]);state.accounts=accounts;state.jobs=jobs;state.stats=stats;state.submitMode=settings.submit_mode||'manual';state.acceptingTasks=acceptanceSettings.accepting_tasks!==false;state.autoDispatchEnabled=Boolean(dispatchSettings.auto_dispatch_enabled);state.autoDispatchIntervalSeconds=Number(dispatchIntervalSettings.auto_dispatch_interval_seconds)||5;state.scheduledDispatchEnabled=Boolean(scheduledDispatchSettings.scheduled_dispatch_enabled);state.scheduledDispatchTime=scheduledDispatchSettings.scheduled_dispatch_time||'02:00';state.scheduledDispatchLastDate=scheduledDispatchSettings.scheduled_dispatch_last_date||'';state.videoModel=modelSettings.model||'Seedance 2.0 Fast';state.processingLimit=Number(limitSettings.processing_limit)||0;state.autoSwitchOnException=Boolean(autoSwitchSettings.auto_switch_on_exception);const existing=new Set(jobs.map(j=>j.id));state.selectedJobIds=new Set([...state.selectedJobIds].filter(id=>existing.has(id)));}
+  async function loadState(){const [accounts,jobs,stats,settings,acceptanceSettings,timerSettings,scheduledDispatchSettings,modelSettings,limitSettings,autoSwitchSettings]=await Promise.all([api('/api/accounts'),api('/api/jobs'),api('/api/stats'),api('/api/settings/video-submit-mode'),api('/api/settings/task-acceptance'),api('/api/settings/next-task-timer'),api('/api/settings/scheduled-dispatch'),api('/api/settings/video-models'),api('/api/settings/processing-limit'),api('/api/settings/auto-switch-on-exception')]);state.accounts=accounts;state.jobs=jobs;state.stats=stats;state.submitMode=settings.submit_mode||'manual';state.acceptingTasks=acceptanceSettings.accepting_tasks!==false;state.globalTimerDeadline=timerSettings.deadline_ms;state.autoDispatchEnabled=timerSettings.enabled;state.autoDispatchIntervalSeconds=timerSettings.interval_seconds;state.scheduledDispatchEnabled=Boolean(scheduledDispatchSettings.scheduled_dispatch_enabled);state.scheduledDispatchTime=scheduledDispatchSettings.scheduled_dispatch_time||'02:00';state.scheduledDispatchLastDate=scheduledDispatchSettings.scheduled_dispatch_last_date||'';state.videoModel=modelSettings.model||'Seedance 2.0 Fast';state.processingLimit=Number(limitSettings.processing_limit)||0;state.autoSwitchOnException=Boolean(autoSwitchSettings.auto_switch_on_exception);const existing=new Set(jobs.map(j=>j.id));state.selectedJobIds=new Set([...state.selectedJobIds].filter(id=>existing.has(id)));}
   // 定时刷新与手动刷新共用一次请求：上一次没结束就复用它，避免定时器把请求越堆越多。
   // 静默刷新失败时不再完全吞掉：页面顶部给出提示，恢复后自动消失，避免界面停在旧数据上。
   function setRefreshStatus(failed,message){
@@ -201,16 +201,69 @@
   }
   function renderAutoSwitchOnExceptionSettingToggle(){const toggle=$('autoSwitchOnExceptionSettingToggle'),status=$('autoSwitchOnExceptionSettingState');if(!toggle||!status)return;const active=state.settingAutoSwitchOnException;toggle.checked=active;status.textContent=active?'已开启 · 首次异常自动换号执行':'已关闭 · 异常任务不自动换号'}
   function setAutoSwitchOnExceptionSetting(active){state.settingAutoSwitchOnException=Boolean(active);renderAutoSwitchOnExceptionSettingToggle()}
-  function renderAutomationSettingToggles(){const acceptanceToggle=$('taskAcceptanceSettingToggle'),acceptanceState=$('taskAcceptanceSettingState'),acceptanceFlow=$('acceptanceFlowState'),dispatchToggle=$('autoDispatchSettingToggle'),dispatchState=$('autoDispatchSettingState'),executionToggle=$('autoExecutionSettingToggle'),executionState=$('autoExecutionSettingState'),dispatchFlow=$('dispatchFlowState'),executionFlow=$('executionFlowState');if(acceptanceToggle){acceptanceToggle.checked=state.settingAcceptingTasks;acceptanceState.textContent=state.settingAcceptingTasks?'接受中 · 新任务可以正常提交':'已停止 · 拒绝接收新任务'}if(acceptanceFlow){acceptanceFlow.textContent=state.settingAcceptingTasks?'接受新任务':'停止接收任务';acceptanceFlow.classList.toggle('flow-start',state.settingAcceptingTasks);acceptanceFlow.classList.toggle('flow-stop',!state.settingAcceptingTasks)}if(dispatchToggle){dispatchToggle.checked=state.settingAutoDispatch;dispatchState.textContent=state.settingAutoDispatch?'已开启 · 新任务自动进入调度':'已关闭 · 新任务先进入待处理'}if(executionToggle){executionToggle.checked=state.settingAutoExecution;executionState.textContent=state.settingAutoExecution?'已开启 · 脚本自动发送并完成流程':'已关闭 · 准备页面后等待人工发送'}if(dispatchFlow)dispatchFlow.textContent=state.settingAutoDispatch?'自动进入调度':'等待手动放行';if(executionFlow)executionFlow.textContent=state.settingAutoExecution?'自动执行完整流程':'准备后人工发送'}
+  function renderAutomationSettingToggles(){const acceptanceToggle=$('taskAcceptanceSettingToggle'),acceptanceState=$('taskAcceptanceSettingState'),acceptanceFlow=$('acceptanceFlowState'),dispatchToggle=$('autoDispatchSettingToggle'),dispatchState=$('autoDispatchSettingState'),executionToggle=$('autoExecutionSettingToggle'),executionState=$('autoExecutionSettingState'),dispatchFlow=$('dispatchFlowState'),executionFlow=$('executionFlowState');if(acceptanceToggle){acceptanceToggle.checked=state.settingAcceptingTasks;acceptanceState.textContent=state.settingAcceptingTasks?'接受中 · 新任务可以正常提交':'已停止 · 拒绝接收新任务'}if(acceptanceFlow){acceptanceFlow.textContent=state.settingAcceptingTasks?'接受新任务':'停止接收任务';acceptanceFlow.classList.toggle('flow-start',state.settingAcceptingTasks);acceptanceFlow.classList.toggle('flow-stop',!state.settingAcceptingTasks)}if(dispatchToggle){dispatchToggle.checked=state.settingAutoDispatch;dispatchState.textContent=state.settingAutoDispatch?'已开启 · 每轮放行一个任务':'已关闭 · 新任务先进入待处理'}if(executionToggle){executionToggle.checked=state.settingAutoExecution;executionState.textContent=state.settingAutoExecution?'已开启 · 脚本自动发送并完成流程':'已关闭 · 准备页面后等待人工发送'}if(dispatchFlow)dispatchFlow.textContent=state.settingAutoDispatch?'按全局倒计时放行':'等待手动放行';if(executionFlow)executionFlow.textContent=(state.settingAutoDispatch || state.settingAutoExecution)?'自动执行完整流程':'准备后人工发送'}
   function setTaskAcceptanceSetting(active){state.settingAcceptingTasks=Boolean(active);renderAutomationSettingToggles()}
   function setAutoDispatchSetting(active){state.settingAutoDispatch=Boolean(active);renderAutomationSettingToggles()}
   function updateScheduledDispatchCountdown(now=new Date()){const target=$('scheduledDispatchCountdown'),time=$('scheduledDispatchTimeSetting');if(!target)return;if(!state.settingScheduledDispatch){target.textContent='定时已关闭 · 可先设置执行时间';return}const selectedTime=time?.value||state.scheduledDispatchTime||'02:00',[hour,minute]=selectedTime.split(':').map(Number),next=new Date(now);next.setHours(hour,minute,0,0);const pad=value=>String(value).padStart(2,'0'),today=`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`,isPreview=selectedTime!==state.scheduledDispatchTime||state.settingScheduledDispatch!==state.scheduledDispatchEnabled,alreadyRan=!isPreview&&state.scheduledDispatchLastDate===today,nowMinutes=now.getHours()*60+now.getMinutes(),targetMinutes=hour*60+minute;if(alreadyRan||nowMinutes>targetMinutes)next.setDate(next.getDate()+1);const remaining=Math.max(0,next.getTime()-now.getTime());if(!remaining){target.textContent='倒计时 00:00:00 · 等待执行';return}const seconds=Math.floor(remaining/1000),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds%3600/60);target.textContent=`距离下次执行还有 ${pad(hours)}:${pad(minutes)}:${pad(seconds%60)}`}
   function renderScheduledDispatchSetting(){const toggle=$('scheduledDispatchSettingToggle'),status=$('scheduledDispatchSettingState'),time=$('scheduledDispatchTimeSetting');if(!toggle||!status)return;toggle.checked=state.settingScheduledDispatch;status.textContent=state.settingScheduledDispatch?`已开启 · 每天 ${time?.value||state.scheduledDispatchTime} 批量放行`:'已关闭 · 可先设置时间，开启后生效';updateScheduledDispatchCountdown()}
   function setScheduledDispatchSetting(active){state.settingScheduledDispatch=Boolean(active);renderScheduledDispatchSetting()}
   function setAutoExecutionSetting(active){state.settingAutoExecution=Boolean(active);renderAutomationSettingToggles()}
-  function openSubmitModeSettings(){state.settingAcceptingTasks=state.acceptingTasks;state.settingAutoDispatch=state.autoDispatchEnabled;state.settingScheduledDispatch=state.scheduledDispatchEnabled;state.settingAutoExecution=state.submitMode==='auto';state.settingAutoSwitchOnException=state.autoSwitchOnException;$('videoModelSetting').value=state.videoModel;$('processingLimitSetting').value=String(state.processingLimit);$('autoDispatchIntervalSetting').value=String(state.autoDispatchIntervalSeconds);$('scheduledDispatchTimeSetting').value=state.scheduledDispatchTime;renderAutomationSettingToggles();renderScheduledDispatchSetting();renderAutoSwitchOnExceptionSettingToggle();openModal('submitModeModal')}
+  function openSubmitModeSettings(){state.timerAtOpen={enabled:state.autoDispatchEnabled,interval_seconds:state.autoDispatchIntervalSeconds};state.settingAcceptingTasks=state.acceptingTasks;state.settingAutoDispatch=state.autoDispatchEnabled;state.settingScheduledDispatch=state.scheduledDispatchEnabled;state.settingAutoExecution=state.submitMode==='auto';state.settingAutoSwitchOnException=state.autoSwitchOnException;$('videoModelSetting').value=state.videoModel;$('processingLimitSetting').value=String(state.processingLimit);$('autoDispatchIntervalSetting').value=String(state.autoDispatchIntervalSeconds);$('scheduledDispatchTimeSetting').value=state.scheduledDispatchTime;renderAutomationSettingToggles();renderScheduledDispatchSetting();renderAutoSwitchOnExceptionSettingToggle();openModal('submitModeModal');renderGlobalCountdown();syncGlobalTimerForm()}
+  function renderGlobalCountdown() {
+    if (!$('submitModeModal').classList.contains('show')) return;
+    const remaining = Math.max(0, Math.ceil((state.globalTimerDeadline - Date.now()) / 1000));
+    $('globalTimerCountdown').textContent = state.autoDispatchEnabled
+      ? (remaining > 0 ? `距离下次调度还有 ${remaining} 秒` : '等待服务端更新倒计时')
+      : '全局定时已关闭';
+  }
+  let timerFormSyncing = false;
+  async function syncGlobalTimerForm() {
+    const form = $('submitModeModal');
+    if (timerFormSyncing || !form.classList.contains('show')) return;
+    const original = state.timerAtOpen;
+    timerFormSyncing = true;
+    try {
+      const response = await fetch('/api/settings/next-task-timer');
+      if (!response.ok) return;
+      const timer = await response.json();
+      if (!form.classList.contains('show') || state.timerAtOpen !== original) return;
+      const interval = $('autoDispatchIntervalSetting');
+      if (state.settingAutoDispatch === original.enabled) {
+        original.enabled = state.settingAutoDispatch = timer.enabled;
+      }
+      if (interval.valueAsNumber === original.interval_seconds && document.activeElement !== interval) {
+        original.interval_seconds = timer.interval_seconds;
+        interval.value = String(timer.interval_seconds);
+      }
+      state.autoDispatchEnabled = timer.enabled;
+      state.autoDispatchIntervalSeconds = timer.interval_seconds;
+      state.globalTimerDeadline = timer.deadline_ms;
+      renderAutomationSettingToggles();
+      renderGlobalCountdown();
+    } catch {
+      $('globalTimerCountdown').textContent = '全局定时同步失败';
+    } finally {
+      timerFormSyncing = false;
+    }
+  }
+  async function saveGlobalTimer(enabled, intervalSeconds) {
+    const path = '/api/settings/next-task-timer';
+    const patch = {};
+    if (enabled !== state.timerAtOpen.enabled) patch.enabled = enabled;
+    if (intervalSeconds !== state.timerAtOpen.interval_seconds) patch.interval_seconds = intervalSeconds;
+    if (!Object.keys(patch).length) return api(path);
+    const options = {method: 'PATCH', body: JSON.stringify(patch)};
+    try {
+      return await api(path, options);
+    } catch (error) {
+      if (error.status !== 401) throw error;
+      const key = prompt('请输入本地服务 API 密钥以保存全局定时');
+      if (!key) throw error;
+      return api(path, {...options, headers: {'X-API-Key': key}});
+    }
+  }
   $('scheduledDispatchTimeSetting').addEventListener('input',renderScheduledDispatchSetting);
-  $('submitModeForm').addEventListener('submit',async e=>{e.preventDefault();const acceptingTasks=Boolean(state.settingAcceptingTasks),autoDispatch=Boolean(state.settingAutoDispatch),dispatchInterval=Math.min(3600,Math.max(1,Math.trunc(Number($('autoDispatchIntervalSetting').value)||5))),scheduledDispatch=Boolean(state.settingScheduledDispatch),scheduledDispatchTime=$('scheduledDispatchTimeSetting').value||'02:00',mode=state.settingAutoExecution?'auto':'manual',videoModel=$('videoModelSetting').value,limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0)),autoSwitchOnException=Boolean(state.settingAutoSwitchOnException);try{const [acceptanceResult,dispatchResult,dispatchIntervalResult,scheduledDispatchResult,modeResult,modelResult,limitResult,autoSwitchResult]=await Promise.all([api('/api/settings/task-acceptance',{method:'PUT',body:JSON.stringify({accepting_tasks:acceptingTasks})}),api('/api/settings/auto-dispatch',{method:'PUT',body:JSON.stringify({auto_dispatch_enabled:autoDispatch})}),api('/api/settings/auto-dispatch-interval',{method:'PUT',body:JSON.stringify({auto_dispatch_interval_seconds:dispatchInterval})}),api('/api/settings/scheduled-dispatch',{method:'PUT',body:JSON.stringify({scheduled_dispatch_enabled:scheduledDispatch,scheduled_dispatch_time:scheduledDispatchTime})}),api('/api/settings/video-submit-mode',{method:'PUT',body:JSON.stringify({submit_mode:mode})}),api('/api/settings/video-models',{method:'PUT',body:JSON.stringify({model:videoModel})}),api('/api/settings/processing-limit',{method:'PUT',body:JSON.stringify({processing_limit:limit})}),api('/api/settings/auto-switch-on-exception',{method:'PUT',body:JSON.stringify({auto_switch_on_exception:autoSwitchOnException})})]);state.acceptingTasks=acceptanceResult.accepting_tasks!==false;state.autoDispatchEnabled=Boolean(dispatchResult.auto_dispatch_enabled);state.autoDispatchIntervalSeconds=dispatchIntervalResult.auto_dispatch_interval_seconds;state.scheduledDispatchEnabled=Boolean(scheduledDispatchResult.scheduled_dispatch_enabled);state.scheduledDispatchTime=scheduledDispatchResult.scheduled_dispatch_time;state.scheduledDispatchLastDate=scheduledDispatchResult.scheduled_dispatch_last_date||'';state.submitMode=modeResult.submit_mode;state.videoModel=modelResult.model;state.processingLimit=limitResult.processing_limit;state.autoSwitchOnException=Boolean(autoSwitchResult.auto_switch_on_exception);closeModal('submitModeModal');toast(`设置已保存：${state.acceptingTasks?'接受任务':'停止接收'}；自动调度${state.autoDispatchEnabled?'已开启':'已关闭'}（${state.autoDispatchIntervalSeconds} 秒），每日定时调度${state.scheduledDispatchEnabled?` ${state.scheduledDispatchTime}`:'已关闭'}，自动执行${state.submitMode==='auto'?'已开启':'已关闭'}，异常自动换号${state.autoSwitchOnException?'已开启':'已关闭'}`)}catch(err){toast(err.message,true)}});
+  $('submitModeForm').addEventListener('submit',async e=>{e.preventDefault();const acceptingTasks=Boolean(state.settingAcceptingTasks),autoDispatch=Boolean(state.settingAutoDispatch),dispatchInterval=Number($('autoDispatchIntervalSetting').value),scheduledDispatch=Boolean(state.settingScheduledDispatch),scheduledDispatchTime=$('scheduledDispatchTimeSetting').value||'02:00',mode=state.settingAutoExecution?'auto':'manual',videoModel=$('videoModelSetting').value,limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0)),autoSwitchOnException=Boolean(state.settingAutoSwitchOnException);try{const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,limitResult,autoSwitchResult]=await Promise.all([api('/api/settings/task-acceptance',{method:'PUT',body:JSON.stringify({accepting_tasks:acceptingTasks})}),saveGlobalTimer(autoDispatch,dispatchInterval),api('/api/settings/scheduled-dispatch',{method:'PUT',body:JSON.stringify({scheduled_dispatch_enabled:scheduledDispatch,scheduled_dispatch_time:scheduledDispatchTime})}),api('/api/settings/video-submit-mode',{method:'PUT',body:JSON.stringify({submit_mode:mode})}),api('/api/settings/video-models',{method:'PUT',body:JSON.stringify({model:videoModel})}),api('/api/settings/processing-limit',{method:'PUT',body:JSON.stringify({processing_limit:limit})}),api('/api/settings/auto-switch-on-exception',{method:'PUT',body:JSON.stringify({auto_switch_on_exception:autoSwitchOnException})})]);state.acceptingTasks=acceptanceResult.accepting_tasks!==false;state.globalTimerDeadline=timerResult.deadline_ms;state.autoDispatchEnabled=timerResult.enabled;state.autoDispatchIntervalSeconds=timerResult.interval_seconds;state.scheduledDispatchEnabled=Boolean(scheduledDispatchResult.scheduled_dispatch_enabled);state.scheduledDispatchTime=scheduledDispatchResult.scheduled_dispatch_time;state.scheduledDispatchLastDate=scheduledDispatchResult.scheduled_dispatch_last_date||'';state.submitMode=modeResult.submit_mode;state.videoModel=modelResult.model;state.processingLimit=limitResult.processing_limit;state.autoSwitchOnException=Boolean(autoSwitchResult.auto_switch_on_exception);closeModal('submitModeModal');toast(`设置已保存：${state.acceptingTasks?'接受任务':'停止接收'}；全局定时${state.autoDispatchEnabled?'已开启':'已关闭'}（${state.autoDispatchIntervalSeconds} 秒），每日定时调度${state.scheduledDispatchEnabled?` ${state.scheduledDispatchTime}`:'已关闭'}，自动执行${state.submitMode==='auto'?'已开启':'已关闭'}，异常自动换号${state.autoSwitchOnException?'已开启':'已关闭'}`)}catch(err){toast(err.message,true)}});
   function renderCurrent(options={}){renderOverview();renderAccounts();renderJobs(options);}
   function jobAccountOrder(accountId){const account=state.accounts.find(item=>item.id===accountId);return account&&Number(account.sequence)?String(Number(account.sequence)).padStart(2,'0'):'—';}
   function renderOverview(){const jobs=state.jobs.slice(0,5);$('overviewJobs').innerHTML=jobs.length?`<div class="mini-list">${jobs.map(j=>{const label=[j.project_id,j.episode_id,j.shot_id].filter(Boolean).join(' / ')||j.id;return `<div class="mini-row"><div class="avatar">${esc(jobAccountOrder(j.account_id))}</div><div class="mini-info"><strong>${esc(label)}</strong><span>${esc((j.prompt||'').slice(0,65))}${(j.prompt||'').length>65?'…':''}</span></div>${statusPill(j.status)}</div>`}).join('')}</div>`:`<div class="empty"><div class="empty-icon">▤</div>还没有任务。创建一个分镜任务开始使用。</div>`;}
@@ -354,12 +407,12 @@
       if(mode==='image2video'||mode==='first_last_frame')payload.first_frame_asset_id=await postAsset(first);
       if(mode==='first_last_frame')payload.last_frame_asset_id=await postAsset(last);
       if(mode==='reference_images'){payload.reference_asset_ids=[];for(const f of refs)payload.reference_asset_ids.push(await postAsset(f));}
-      const manual=state.submitMode==='manual',autoDispatch=state.autoDispatchEnabled;
-      if(!confirm(`将创建任务：${autoDispatch?'自动进入调度':'先进入「待处理」'}，${manual?'页面准备后等待人工发送':'由脚本自动执行完整流程'}。确认创建吗？`))return;
-      btn.textContent='创建并执行…';const result=await api('/api/v1/videos/generations',{method:'POST',body:JSON.stringify(payload)});
+      const autoDispatch=state.autoDispatchEnabled;
+      if(!confirm(`${autoDispatch?'任务将排队，等待下一轮全局定时自动放行。':'任务将进入「待处理」。'}确认创建吗？`))return;
+      btn.textContent='创建中…';await api('/api/v1/videos/generations',{method:'POST',body:JSON.stringify(payload)});
       closeModal('webModal');await refreshAll();
-      toast(autoDispatch?(manual?'任务已进入调度，页面准备完成后请人工发送。':'网页生成任务已创建：'+result.id):'任务已创建并进入「待处理」。');
-    }catch(err){toast(err.message,true)}finally{btn.disabled=false;btn.textContent='创建任务并执行';}
+      toast(autoDispatch?'任务已排队，等待全局倒计时放行。':'任务已创建并进入「待处理」。');
+    }catch(err){toast(err.message,true)}finally{btn.disabled=false;btn.textContent='创建任务';}
   });
   $('accountForm').addEventListener('submit',createAccount);$('jobForm').addEventListener('submit',createJob);
   async function openAccount(id){try{await api(`/api/accounts/${id}/open`,{method:'POST'});await refreshAll();toast('浏览器已打开，请在新窗口中确认豆包登录状态。')}catch(e){toast(e.message,true)}}
@@ -408,7 +461,7 @@
   async function sendPreparedJob(jobId){try{await api(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/send?confirm_send=true`,{method:'POST'});await refreshAll();toast('任务内容已发送。请继续执行“3 发送确认语”。');}catch(e){await refreshAll();toast(e.message,true)}}
   async function startJob(jobId){const job=state.jobs.find(j=>j.id===jobId);const manual=job?.submit_mode==='manual';try{await api(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/start`,{method:'POST'});await refreshAll();toast(manual?'正在准备豆包网页；完成后请执行“2 确认发送”。':'任务已启动，状态会自动更新。');}catch(e){toast(e.message,true)}}
   async function copyJob(jobId){if(!confirm('将按服务器最初提交的参数复制为新任务，包括提示词、模式、素材、提交方式和服务器回推信息。系统会重新选择剩余额度最大的空闲账号，不判断本地额度是否足够。新任务只排队，不会自动执行；原任务保持不变。确认复制？'))return;try{const r=await api(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/copy?confirm_copy=true`,{method:'POST'});const account=state.accounts.find(a=>a.id===r.account_id);await refreshAll();toast(`已复制为新任务 ${r.id}，已选择账号 ${account?(account.name||account.id):(r.account_id||'未指定')}，请手动点击执行。`);}catch(e){toast(e.message,true)}}
-  async function autoRunJob(jobId){try{await api(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto`,{method:'POST'});await refreshAll();toast('已关闭原账号窗口并进入自动分配账号流程，获取处理名额后自动分配并执行。');}catch(e){await refreshAll();toast(e.message,true)}}
+  async function autoRunJob(jobId){try{await api(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto`,{method:'POST'});await refreshAll();toast('已关闭原账号窗口并进入自动分配，本任务排除原账号，获取处理名额后分配其他可用账号并自动执行。');}catch(e){await refreshAll();toast(e.message,true)}}
   async function resendJob(jobId){const job=state.jobs.find(item=>item.id===jobId);try{await api(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/resend?confirm_resend=true`,{method:'POST'});await refreshAll();toast(job?.submit_mode==='auto'?'自动任务已重新开始，将重新准备并自动提交。':'正在重新准备素材；完成后可用“打开网页”定位到新页面。');}catch(e){toast(e.message,true)}}
   async function markJobFailed(jobId){if(!confirm('将把该任务结束为失败：H3/外部调度会收到失败状态并停止等待。\n\n如果视频其实已经生成，请先点“检查结果并下载”。结束后仍可重新准备页面，但 H3 需要手动召回才会恢复。确认结束为失败？'))return;try{await api(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/mark-failed?confirm_failed=true`,{method:'POST'});await refreshAll();toast('任务已结束为失败，H3 将显示失败。');}catch(e){toast(e.message,true)}}
   async function cancelJob(jobId){const job=state.jobs.find(item=>item.id===jobId),name=job?.task_name||jobId;if(!confirm(`取消任务“${name}”？\n\n系统会停止后台执行并释放账号、额度和处理名额；H3 提交的任务会同步取消。`))return;try{const result=await api(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/cancel?confirm_cancel=true`,{method:'POST'});await refreshAll();const configured=Boolean(result.web?.result_push_url),synced=result.web?.delivery_state==='delivered';toast(synced?'任务已取消，H3 已同步取消。':configured?'本地任务已取消，但 H3 同步失败；请检查 SSH 3013 端口后重试。':'任务已取消，现在可以删除。',configured&&!synced)}catch(e){toast(e.message,true)}}
@@ -443,7 +496,8 @@
   // 自动刷新：用户正在操作、页面不可见、或上一个请求还没回来时跳过，避免打断操作和堆积请求。
   const AUTO_REFRESH_MS=12000;
   setInterval(()=>{if(autoRefreshPaused())return;refreshAll({silent:true})},AUTO_REFRESH_MS);
-  setInterval(updateScheduledDispatchCountdown,1000);
+  setInterval(()=>{updateScheduledDispatchCountdown();renderGlobalCountdown()},1000);
+  setInterval(syncGlobalTimerForm,3000);
   // 切回标签页时立即补一次，不用等下一个周期。
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshAll({silent:true})});
   // 窗口重新获得焦点（比如从豆包窗口切回来）也补一次。

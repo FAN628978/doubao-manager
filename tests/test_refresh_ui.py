@@ -158,39 +158,19 @@ class Server:
                 self.submit_mode_updates.append(self.submit_mode)
             await route.fulfill(status=200, content_type="application/json",
                                 body=_json({"submit_mode": self.submit_mode}))
-        elif url.endswith("/api/settings/auto-dispatch"):
-            if route.request.method == "PUT":
-                body = json.loads(route.request.post_data or "{}")
-                self.auto_dispatch_enabled = bool(
-                    body.get("auto_dispatch_enabled")
-                )
-                self.auto_dispatch_updates.append(
-                    self.auto_dispatch_enabled
-                )
-            await route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=_json({
-                    "auto_dispatch_enabled": self.auto_dispatch_enabled,
-                }),
-            )
-        elif url.endswith("/api/settings/auto-dispatch-interval"):
-            if route.request.method == "PUT":
-                body = json.loads(route.request.post_data or "{}")
-                self.auto_dispatch_interval_seconds = int(
-                    body.get("auto_dispatch_interval_seconds") or 5
-                )
-                self.auto_dispatch_interval_updates.append(
-                    self.auto_dispatch_interval_seconds
-                )
-            await route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=_json({
-                    "auto_dispatch_interval_seconds":
-                        self.auto_dispatch_interval_seconds,
-                }),
-            )
+        elif url.endswith("/api/settings/next-task-timer"):
+            if route.request.method == "PATCH":
+                patch = json.loads(route.request.post_data)
+                if "enabled" in patch:
+                    self.auto_dispatch_enabled = patch["enabled"]
+                    self.auto_dispatch_updates.append(self.auto_dispatch_enabled)
+                if "interval_seconds" in patch:
+                    self.auto_dispatch_interval_seconds = patch["interval_seconds"]
+                    self.auto_dispatch_interval_updates.append(self.auto_dispatch_interval_seconds)
+            await route.fulfill(status=200, content_type="application/json", body=_json({
+                "enabled": self.auto_dispatch_enabled,
+                "interval_seconds": self.auto_dispatch_interval_seconds,
+            }))
         elif url.endswith("/api/settings/scheduled-dispatch"):
             if route.request.method == "PUT":
                 body = json.loads(route.request.post_data or "{}")
@@ -1199,7 +1179,7 @@ def test_automation_switches_are_saved_independently():
                 assert await page.inner_text(
                     "#scheduledDispatchCountdown"
                 ) == "定时已关闭 · 可先设置执行时间"
-                assert await page.inner_text("#dispatchFlowState") == "自动进入调度"
+                assert await page.inner_text("#dispatchFlowState") == "按全局倒计时放行"
                 assert await page.inner_text("#executionFlowState") == "自动执行完整流程"
                 assert await page.locator("#videoModelSetting option").all_text_contents() == [
                     "Seedance 2.0 Fast"

@@ -25,7 +25,7 @@ class VideoRequest(BaseModel):
     idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=128)
     result_push_url: Optional[str] = Field(default=None, max_length=2048)
     result_push_token: Optional[str] = Field(default=None, min_length=16, max_length=256)
-    auto_start: bool = True
+    auto_start: bool = False
     # auto   = 当前全自动：脚本点击发送并自动确认。
     # manual = 只配置网页、上传素材、填入提示词，停在输入框里等操作者亲自发送；
     #          生成完成后由操作者点“关联下载”再归档。manual 任务创建时始终先排队，
@@ -69,6 +69,11 @@ class AutoDispatchSetting(BaseModel):
 
 class AutoDispatchIntervalSetting(BaseModel):
     auto_dispatch_interval_seconds: int = Field(ge=1, le=3600)
+
+
+class NextTaskTimerUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    interval_seconds: Optional[int] = Field(default=None, ge=1, le=86400)
 
 
 class ScheduledDispatchSetting(BaseModel):

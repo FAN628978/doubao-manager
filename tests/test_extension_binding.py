@@ -196,6 +196,24 @@ def test_extension_actions_call_existing_task_apis():
     assert '`__exhaust_quota__${task.job_id}`' in content
 
 
+def test_cached_worker_can_save_shared_timer(tmp_path, monkeypatch):
+    bridge = build_bridge(tmp_path, monkeypatch)
+    monkeypatch.setenv("DOUBAO_LOCAL_API_KEY", "timer-test")
+    headers = {"X-API-Key": "timer-test"}
+    prefix = "/api/v1/videos/generations/__next_task_timer__"
+    interval = prefix + '{"interval_seconds":90}/dispatch'
+    with TestClient(bridge) as client:
+        assert client.post(interval).status_code == 401
+        assert client.post(interval, headers=headers).json()["interval_seconds"] == 90
+        enabled = client.post(prefix + '{"enabled":true}/dispatch', headers=headers).json()
+        assert enabled["enabled"] and enabled["interval_seconds"] == 90
+        assert enabled["deadline_ms"] > 0
+        assert client.post(prefix + '{"interval_seconds":0}/dispatch', headers=headers).status_code == 422
+        assert client.get("/api/settings/next-task-timer").json() == enabled
+        disabled = client.post(prefix + '{"enabled":false}/dispatch', headers=headers).json()
+        assert disabled["deadline_ms"] == 0 and disabled["interval_seconds"] == 90
+
+
 def test_extension_quota_cleanup_keeps_one_second_less_than_current_task(tmp_path, monkeypatch):
     bridge = build_bridge(tmp_path, monkeypatch)
     token = asyncio.run(bridge.state.video_bind_task_page("job_0", BoundPage()))

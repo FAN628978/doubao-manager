@@ -18,29 +18,34 @@
         chrome.runtime.lastError ? {ok: false, error: chrome.runtime.lastError.message} : response
       ));
     });
+    const pageToken = () => (document.querySelector('meta[name="doubao-manager-task-binding"]')?.content || "").trim();
     const sync = async () => {
-      const marker = document.querySelector('meta[name="doubao-manager-task-binding"]');
-      const token = String(marker?.content || "").trim();
+      const token = pageToken();
+      if (bindingToken && token !== bindingToken) {
+        bindingToken = "";
+        panel.renderWaiting("正在识别当前任务…");
+      }
       if (!token || resolving) return;
       bindingToken = token;
       resolving = true;
       try {
         const response = await send({type: "task.resolve", bindingToken});
+        if (pageToken() !== token) return;
         if (!response?.ok) throw new Error(response?.error || "无法读取任务状态");
         panel.renderTask(response.data);
       } catch (error) {
-        panel.renderWaiting(error.message || String(error));
-        panel.feedback("任务状态同步失败", true);
+        panel.feedback(error.message || "任务状态同步失败", true);
       } finally {
         resolving = false;
       }
     };
-    panel.setActionHandler(async (action, presetId) => {
+    panel.setActionHandler(async (action, presetId, expectedJobId) => {
       try {
-        const current = document.querySelector('meta[name="doubao-manager-task-binding"]')?.content || "";
-        if (!current || !bindingToken) return;
+        const current = pageToken();
+        if (!current || current !== bindingToken) return;
         const resolved = await send({type: "task.resolve", bindingToken});
         const task = resolved?.data;
+        if (pageToken() !== current || (task && task.job_id !== expectedJobId)) return;
         const definition = [
           ...(task?.actions || []), ...(task?.manual_controls || [])
         ].find(item => item.key === action);

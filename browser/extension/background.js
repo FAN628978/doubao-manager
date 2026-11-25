@@ -20,6 +20,11 @@ const taskActions = {
 };
 
 const handlers = {
+  "timer.update"(message) {
+    return localApi("/api/settings/next-task-timer", {
+      method: "PATCH", body: JSON.stringify(message.patch)
+    });
+  },
   async "settings.get"() {
     const value = await chrome.storage.local.get(["apiBase", "apiKey"]);
     return {apiBase: value.apiBase || "http://127.0.0.1:8765", hasApiKey: Boolean(value.apiKey)};

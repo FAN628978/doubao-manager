@@ -134,6 +134,8 @@ def test_restart_auto_can_replace_a_running_worker(tmp_path, monkeypatch):
             );
             INSERT INTO accounts(id, archived, created_at)
             VALUES('account_1', 0, '2026-01-01T00:00:00+00:00');
+            INSERT INTO accounts(id, archived, created_at)
+            VALUES('account_2', 0, '2026-01-02T00:00:00+00:00');
         """)
 
     def get_account(account_id):
@@ -193,6 +195,8 @@ def test_restart_auto_can_replace_a_running_worker(tmp_path, monkeypatch):
             assert restarted.status_code == 200, restarted.text
             await asyncio.wait_for(second_started.wait(), timeout=1)
             assert attempts == 2
+            state = (await client.get(f"/api/v1/videos/generations/{jobid}")).json()
+            assert state["account_id"] == "account_2"
 
             canceled = await client.post(
                 f"/api/v1/videos/generations/{jobid}/cancel?confirm_cancel=true"

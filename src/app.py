@@ -178,6 +178,7 @@ async def lifespan(app: FastAPI):
     for hook in (
         "video_queue_tick",
         "video_scheduled_dispatch",
+        "video_next_task_timer",
         "video_stall_watchdog",
     ):
         factory = getattr(app.state, hook, None)

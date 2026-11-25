@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,7 @@ from .models import (
     ConfirmationPresetInput,
     ConfirmationSendRequest,
     IgnoreQuotaSetting,
+    NextTaskTimerUpdate,
     ProcessingLimitSetting,
     QueueAccountRequest,
     ReviewNeeded,
@@ -116,6 +118,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     # The processing limit controls how many machine-owned jobs may run at once.
     # The account lane below adds the stricter per-account limit of one task.
     processing_condition = asyncio.Condition()
+    next_dispatch_lock = asyncio.Lock()
+    timer_changed = asyncio.Event()
     active_processing = 0
     processing_job_ids: set[str] = set()
     processing_waiters: dict[str, tuple[str, str]] = {}
@@ -539,32 +543,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         value = (row["value"] if row else "manual").strip().lower()
         return value if value in ("auto", "manual") else "manual"
 
-    def local_auto_dispatch_enabled() -> bool:
-        with db() as c:
-            row = c.execute(
-                "SELECT value FROM local_settings WHERE key='auto_dispatch_enabled'"
-            ).fetchone()
-        if row is None:
-            # Before this setting existed, auto mode enabled both behaviors.
-            return local_submit_mode() == "auto"
-        return str(row["value"]).strip().lower() in ("1", "true", "yes", "on")
-
-    def local_auto_dispatch_interval_seconds() -> int:
+    def queue_retry_interval_seconds() -> int:
         try:
-            fallback = max(1, int(float(os.getenv("DOUBAO_QUEUE_TICK_SECONDS", "5"))))
+            return max(1, int(float(os.getenv("DOUBAO_QUEUE_TICK_SECONDS", "5"))))
         except ValueError:
-            fallback = 5
-        with db() as c:
-            row = c.execute(
-                "SELECT value FROM local_settings "
-                "WHERE key='auto_dispatch_interval_seconds'"
-            ).fetchone()
-        if row is None:
-            return fallback
-        try:
-            return min(3600, max(1, int(row["value"])))
-        except (TypeError, ValueError):
-            return fallback
+            return 5
 
     def local_scheduled_dispatch_setting() -> dict:
         with db() as c:
@@ -589,6 +572,41 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ),
         }
 
+    def next_task_timer() -> dict:
+        with db() as c:
+            row = c.execute("SELECT value FROM local_settings WHERE key='next_task_timer'").fetchone()
+        if row:
+            return json.loads(row["value"])
+        return {"enabled": False, "interval_seconds": 60, "deadline_ms": 0, "revision": 0}
+
+    def restart_timer_period(timer: dict) -> None:
+        timer["deadline_ms"] = (
+            int(time.time() * 1000) + timer["interval_seconds"] * 1000 if timer["enabled"] else 0
+        )
+        timer["revision"] += 1
+        with db() as c:
+            c.execute(
+                "INSERT INTO local_settings(key,value) VALUES('next_task_timer',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(timer),),
+            )
+
+    @app.get("/api/settings/next-task-timer", tags=["Local Settings"])
+    async def get_next_task_timer():
+        ensure_schema()
+        return next_task_timer()
+
+    @app.patch("/api/settings/next-task-timer", tags=["Local Settings"])
+    async def update_next_task_timer(payload: NextTaskTimerUpdate, x_api_key: Optional[str] = Header(None)):
+        auth(x_api_key); ensure_schema()
+        async with next_dispatch_lock:
+            timer = next_task_timer()
+            changes = payload.model_dump(exclude_none=True)
+            if any(timer[key] != value for key, value in changes.items()):
+                timer.update(changes)
+                restart_timer_period(timer)
+                timer_changed.set()
+            return timer
+
     def local_accepting_tasks() -> bool:
         with db() as c:
             row = c.execute(
@@ -601,12 +619,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     def ensure_accepting_tasks() -> None:
         if not local_accepting_tasks():
             raise HTTPException(503, "本机当前已停止接受新任务")
-
-    def has_auto_dispatch_setting() -> bool:
-        with db() as c:
-            return c.execute(
-                "SELECT 1 FROM local_settings WHERE key='auto_dispatch_enabled'"
-            ).fetchone() is not None
 
     def local_video_model() -> str:
         with db() as c:
@@ -655,41 +667,28 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     @app.get("/api/settings/auto-dispatch", tags=["Local Settings"])
     async def get_auto_dispatch_setting():
         ensure_schema()
-        return {"auto_dispatch_enabled": local_auto_dispatch_enabled()}
+        return {"auto_dispatch_enabled": next_task_timer()["enabled"]}
 
     @app.put("/api/settings/auto-dispatch", tags=["Local Settings"])
-    async def update_auto_dispatch_setting(payload: AutoDispatchSetting):
-        ensure_schema()
-        with db() as c:
-            c.execute(
-                "INSERT INTO local_settings(key,value) VALUES('auto_dispatch_enabled',?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                ("1" if payload.auto_dispatch_enabled else "0",),
-            )
-        return {"auto_dispatch_enabled": payload.auto_dispatch_enabled}
+    async def update_auto_dispatch_setting(payload: AutoDispatchSetting, x_api_key: Optional[str] = Header(None)):
+        timer = await update_next_task_timer(NextTaskTimerUpdate(enabled=payload.auto_dispatch_enabled), x_api_key)
+        return {"auto_dispatch_enabled": timer["enabled"]}
 
     @app.get("/api/settings/auto-dispatch-interval", tags=["Local Settings"])
     async def get_auto_dispatch_interval_setting():
         ensure_schema()
         return {
-            "auto_dispatch_interval_seconds": local_auto_dispatch_interval_seconds()
+            "auto_dispatch_interval_seconds": next_task_timer()["interval_seconds"]
         }
 
     @app.put("/api/settings/auto-dispatch-interval", tags=["Local Settings"])
     async def update_auto_dispatch_interval_setting(
-        payload: AutoDispatchIntervalSetting,
+        payload: AutoDispatchIntervalSetting, x_api_key: Optional[str] = Header(None),
     ):
-        ensure_schema()
-        with db() as c:
-            c.execute(
-                "INSERT INTO local_settings(key,value) "
-                "VALUES('auto_dispatch_interval_seconds',?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (str(payload.auto_dispatch_interval_seconds),),
-            )
-        return {
-            "auto_dispatch_interval_seconds": payload.auto_dispatch_interval_seconds
-        }
+        timer = await update_next_task_timer(
+            NextTaskTimerUpdate(interval_seconds=payload.auto_dispatch_interval_seconds), x_api_key
+        )
+        return {"auto_dispatch_interval_seconds": timer["interval_seconds"]}
 
     @app.get("/api/settings/scheduled-dispatch", tags=["Local Settings"])
     async def get_scheduled_dispatch_setting():
@@ -1525,7 +1524,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 raise HTTPException(404, "确认语预设不存在")
         return {"ok": True, "id": preset_id}
 
-    def auto_select_account() -> str:
+    def auto_select_account(excluded_account_id: str = "") -> str:
         """Choose the idle account with the greatest remaining quota, even if insufficient."""
         with db() as c:
             rows = c.execute("SELECT * FROM accounts WHERE archived=0 ORDER BY created_at ASC").fetchall()
@@ -1548,12 +1547,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             for r in active_rows:
                 quota = quota_summary(c, r["id"])
                 remaining = quota["remaining_seconds"]
-                if quota["manually_exhausted"] or r["id"] in busy:
+                if (quota["manually_exhausted"] or r["id"] in busy
+                        or r["id"] == excluded_account_id):
                     continue
                 candidates.append((r["id"], remaining))
         if candidates:
             candidates.sort(key=lambda item: -item[1])
             return candidates[0][0]
+        if excluded_account_id:
+            raise HTTPException(409, "本任务已排除原账号，暂无其他可用的空闲账号")
         raise HTTPException(409, "暂无可用账号，正在处理、等待人工复查或已手动清理额度的账号不参与自动分配")
 
     # 供普通（非网页生成）任务在进入处理前分配账号：只需要时长即可挑账号并预占额度。
@@ -1662,7 +1664,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     def allocate_account(jobid: str, req: VideoRequest, avoid_account_id: str = "") -> str:
         """Pick an idle account; the worker claims it before reserving quota."""
-        return auto_select_account()
+        with db() as c:
+            row = c.execute(
+                "SELECT excluded_account_id FROM video_web_jobs WHERE job_id=?", (jobid,),
+            ).fetchone()
+        return auto_select_account((row["excluded_account_id"] or "") if row else "")
 
     # ---- 待处理任务的账号：建单不分配，进入处理前才分配 ----
 
@@ -1794,10 +1800,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         req.submit_mode = req.submit_mode or local_submit_mode()
         # 模型完全由本机设置决定，请求参数不参与选择。
         req.model = None
-        if uses_local_defaults and "auto_start" not in req.model_fields_set:
-            req.auto_start = local_auto_dispatch_enabled()
-        # 兼容旧调用约定：显式指定 manual 的调用仍先排队；本机默认设置则允许
-        # “自动调度 + 人工发送”的独立组合。
+        # Explicit manual requests always wait for release, even with auto_start.
         if req.submit_mode == "manual" and not uses_local_defaults:
             req.auto_start = False
         # 建单阶段不分配账号：调用方显式给了账号就沿用，否则任务以“待分配账号”进入待处理，
@@ -2027,7 +2030,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "FROM jobs j JOIN video_web_jobs w ON w.job_id=j.id "
                 "WHERE j.status='queued' AND j.id<>? "
                 "AND COALESCE(w.bypass_processing_limit,0)=0 "
-                "ORDER BY j.created_at ASC,j.id ASC LIMIT 1",
+                "ORDER BY j.created_at ASC,j.rowid ASC LIMIT 1",
                 (exclude_jobid,),
             ).fetchone()
         return dict(row) if row else None
@@ -2093,7 +2096,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "label": "换号自动执行",
             "enabled": True,
             "reason": "",
-            "confirm": "确认关闭原账号窗口后换号自动执行？运行中的任务会先停止；已归档任务除外。",
+            "confirm": "确认关闭原账号窗口后进入自动分配并执行？本任务将排除原账号，无其他可用账号时继续排队。运行中的任务会先停止；已归档任务除外。",
         }, {
             "key": "next_task",
             "label": "下一个任务",
@@ -2104,6 +2107,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return {
             "job_id": item["id"],
             "next_task_job_id": next_task["id"] if next_task else "",
+            "next_task_timer": next_task_timer(),
             "account_id": item.get("account_id") or "",
             "account_name": account_name,
             "project_id": item.get("project_id") or "",
@@ -2211,6 +2215,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         start_worker(jobid, req, avoid_account_for(jobid))
         return detail(jobid)
 
+    # Cached extension workers can POST a dispatch action but cannot PATCH settings.
+    @app.post("/api/v1/videos/generations/__next_task_timer__{patch}/dispatch", include_in_schema=False)
+    async def update_timer_from_legacy_panel(patch: str, x_api_key: Optional[str] = Header(None)):
+        try:
+            payload = NextTaskTimerUpdate.model_validate_json(patch)
+        except ValidationError:
+            raise HTTPException(422, "全局定时设置无效")
+        return await update_next_task_timer(payload, x_api_key)
+
     @app.post("/api/v1/videos/generations/{jobid}/dispatch", tags=["Doubao Web Video"])
     async def dispatch_job(jobid: str, x_api_key: Optional[str] = Header(None)):
         """把待处理任务放行进入调度队列，保留任务既定的执行方式。"""
@@ -2280,9 +2293,18 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     async def dispatch_next_job(jobid: str, x_api_key: Optional[str] = Header(None)):
         """Manually start or promote the oldest queued task beyond the processing limit."""
         auth(x_api_key); ensure_schema(); detail(jobid)
-        next_task = next_pending_task(jobid)
-        if next_task is None:
-            raise HTTPException(409, "待处理队列中没有可手动放行的任务")
+        async with next_dispatch_lock:
+            next_task = next_pending_task(jobid)
+            if next_task is None:
+                raise HTTPException(409, "待处理队列中没有可手动放行的任务")
+            result = await dispatch_selected_task(next_task)
+            timer = next_task_timer()
+            if timer["enabled"]:
+                restart_timer_period(timer)
+                timer_changed.set()
+            return result
+
+    async def dispatch_selected_task(next_task: dict):
         next_jobid = next_task["id"]
         req = assemble_req(next_jobid)
         resolve_assets(req)
@@ -2532,9 +2554,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             avoid_account_id = previous_account_id or avoid_account_for(jobid)
             with db() as c:
                 c.execute(
-                    "UPDATE video_web_jobs SET submit_mode='auto',avoid_account_id=? "
+                    "UPDATE video_web_jobs SET submit_mode='auto',avoid_account_id=?,"
+                    "excluded_account_id=CASE WHEN ?<>'' THEN ? ELSE excluded_account_id END "
                     "WHERE job_id=?",
-                    (avoid_account_id, jobid),
+                    (avoid_account_id, previous_account_id, previous_account_id, jobid),
                 )
             start_worker(jobid, req, avoid_account_id)
             return detail(jobid)
@@ -3791,17 +3814,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         sit in ``queued`` until a human clicks again or the service restarts.
         """
         now = ts()
-        legacy_mode = not has_auto_dispatch_setting()
         with db() as c:
             rows = c.execute(
                 "SELECT j.id FROM jobs j JOIN video_web_jobs w ON j.id=w.job_id "
                 "WHERE j.status='queued' "
                 "AND COALESCE(w.dispatch_revoked,0)=0 "
-                "AND (COALESCE(w.dispatched_at,'')!='' "
-                "OR (? AND COALESCE(w.submit_mode,'auto')='auto')) "
+                "AND COALESCE(w.dispatched_at,'')!='' "
                 "AND COALESCE(w.next_retry_at,'') <= ? "
                 "ORDER BY j.created_at ASC, j.id ASC LIMIT 50",
-                (int(legacy_mode), now),
+                (now,),
             ).fetchall()
         started = 0
         for row in rows:
@@ -3893,9 +3914,29 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 logger.exception("Daily scheduled dispatch failed")
             await asyncio.sleep(30)
 
+    async def next_task_timer_loop() -> None:
+        while True:
+            try:
+                async with next_dispatch_lock:
+                    timer_changed.clear()
+                    timer = next_task_timer()
+                    if timer["enabled"] and timer["deadline_ms"] <= time.time() * 1000:
+                        # Claim one period before dispatch. Missed periods never accumulate.
+                        restart_timer_period(timer)
+                        task = next_pending_task()
+                        if task:
+                            await dispatch_selected_task(task)
+                    delay = max(0, timer["deadline_ms"] / 1000 - time.time()) if timer["enabled"] else None
+                await asyncio.wait_for(timer_changed.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                continue
+            except Exception:
+                logger.exception("Global next-task timer failed")
+                await asyncio.sleep(1)
+
     async def queue_tick_loop() -> None:
         while True:
-            await asyncio.sleep(local_auto_dispatch_interval_seconds())
+            await asyncio.sleep(queue_retry_interval_seconds())
             try:
                 redispatch_queued_jobs()
             except asyncio.CancelledError:
@@ -3984,24 +4025,22 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     app.state.video_queue_tick = queue_tick_loop
     app.state.video_scheduled_dispatch = scheduled_dispatch_loop
+    app.state.video_next_task_timer = next_task_timer_loop
     app.state.video_run_scheduled_dispatch = run_scheduled_dispatch
     app.state.video_stall_watchdog = stall_watchdog_loop
     app.state.video_redispatch = redispatch_queued_jobs
     app.state.video_stall_watchdog_once = stall_watchdog_once
 
     def resume_queued_jobs() -> int:
-        """Restart dispatched jobs, with a fallback for pre-setting auto jobs."""
-        legacy_mode = not has_auto_dispatch_setting()
+        """Restart only jobs that were already released."""
         with db() as c:
             rows = c.execute(
                 "SELECT j.id,j.account_id FROM jobs j "
                 "JOIN video_web_jobs w ON j.id=w.job_id "
                 "WHERE j.status='queued' "
                 "AND COALESCE(w.dispatch_revoked,0)=0 "
-                "AND (COALESCE(w.dispatched_at,'')!='' "
-                "OR (? AND COALESCE(w.submit_mode,'auto')='auto')) "
-                "ORDER BY j.created_at ASC",
-                (int(legacy_mode),),
+                "AND COALESCE(w.dispatched_at,'')!='' "
+                "ORDER BY j.created_at ASC"
             ).fetchall()
 
         started = 0
@@ -4119,7 +4158,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                                shot_id=shot_name.strip() or shot_id, task_name=task_name,
                                first_frame_asset_id=first_id, last_frame_asset_id=last_id,
                                reference_asset_ids=ref_ids, idempotency_key=idempotency_key,
-                               auto_start=(local_auto_dispatch_enabled() if auto_start is None else auto_start),
+                               auto_start=bool(auto_start),
                                submit_mode=submit_mode, result_push_url=result_push_url,
                                result_push_token=result_push_token)
         except ValidationError as e:

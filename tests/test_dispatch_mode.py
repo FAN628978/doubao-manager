@@ -93,7 +93,7 @@ def bridge(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("remaining", [0, 2, 30])
 @pytest.mark.parametrize("legacy_override", [False, True])
-def test_restart_selects_maximum_quota_without_priority_or_original_account_penalty(
+def test_restart_excludes_original_account_even_with_more_quota(
     bridge, tmp_path, remaining, legacy_override
 ):
     with bridge["client"] as client:
@@ -125,12 +125,14 @@ def test_restart_selects_maximum_quota_without_priority_or_original_account_pena
         restarted = client.post(f"/api/v1/videos/generations/{job_id}/restart-auto")
         assert restarted.status_code == 200, restarted.text
         state = _wait_status(client, job_id, set(web_api.ACTIVE))
-        assert state["account_id"] == "account_1", state
+        assert state["account_id"] == "account_2", state
         assert state["web"]["quota_state"] == "reserved", state
         with application.db() as conn:
             quota = web_api.quota_summary(conn, "account_1")
         assert quota["consumed_seconds"] == 30 - remaining
-        assert quota["reserved_seconds"] == 4
+        assert quota["reserved_seconds"] == 0
+        with application.db() as conn:
+            assert web_api.quota_summary(conn, "account_2")["reserved_seconds"] == 4
 
 
 def _resume_in_loop(client):
@@ -164,8 +166,8 @@ def _wait_status(client, job_id, wanted, timeout=10.0):
     return state
 
 
-def test_auto_mode_hands_new_job_to_scheduler_immediately(bridge):
-    """自动：建单后直接进入调度，不需要人工点击。"""
+def test_auto_execution_alone_does_not_release_new_jobs(bridge):
+    """自动执行不能绕过全局倒计时。"""
     client = bridge["client"]
     _set_mode(client, "auto")
 
@@ -175,10 +177,8 @@ def test_auto_mode_hands_new_job_to_scheduler_immediately(bridge):
     assert created.status_code == 202, created.text
     job = created.json()
 
-    state = _wait_status(client, job["id"], set(web_api.ACTIVE))
-    assert state["status"] in web_api.ACTIVE, state
-    # 调度器已经把它交给执行，说明没有停留在待处理等人点。
-    assert bridge["started"] == ["auto"]
+    assert job["status"] == "queued" and not job["web"]["dispatched_at"]
+    assert bridge["started"] == []
 
 
 def test_manual_mode_waits_in_pending_until_dispatched(bridge):
@@ -221,6 +221,54 @@ def test_dispatch_rejects_jobs_already_running(bridge):
     _wait_status(client, job["id"], set(web_api.ACTIVE))
     again = client.post(f"/api/v1/videos/generations/{job['id']}/dispatch")
     assert again.status_code == 409
+
+
+def test_shared_timer_dispatches_one_per_period_without_panels(bridge):
+    path = "/api/settings/next-task-timer"
+    with bridge["session"]() as client:
+        _set_mode(client, "manual")
+        _set_auto_dispatch(client, False)
+        assert client.patch(path, json={"interval_seconds": 0}).status_code == 422
+        initial = client.patch(path, json={"interval_seconds": 1}).json()
+        assert not initial["enabled"] and initial["deadline_ms"] == 0
+        enabled = client.patch(path, json={"enabled": True}).json()
+        assert enabled == client.patch(path, json={"enabled": True}).json()
+
+    with bridge["session"]() as client:
+        assert client.patch(path, json={}).json() == enabled
+        loop = client.portal.start_task_soon(client.app.state.video_next_task_timer)
+        try:
+            # An empty period advances the shared deadline as well.
+            for _ in range(60):
+                current = client.patch(path, json={}).json()
+                if current["revision"] > enabled["revision"]:
+                    break
+                time.sleep(0.05)
+            assert current["deadline_ms"] > enabled["deadline_ms"]
+            for index in range(3):
+                response = client.post("/api/v1/videos/generations", json={
+                    "prompt": f"timer {index}", "account_id": "account_1",
+                })
+                assert response.status_code == 202
+
+            def released_count():
+                with application.db() as conn:
+                    return conn.execute(
+                        "SELECT COUNT(*) FROM video_web_jobs WHERE bypass_processing_limit=1"
+                    ).fetchone()[0]
+
+            for expected in (1, 2):
+                for _ in range(60):
+                    if released_count() >= expected:
+                        break
+                    time.sleep(0.05)
+                assert released_count() == expected
+            stopped = client.patch(path, json={"enabled": False}).json()
+            assert stopped["deadline_ms"] == 0 and stopped["interval_seconds"] == 1
+            time.sleep(1.2)
+            assert released_count() == 2
+        finally:
+            loop.cancel()
 
 
 def test_dispatch_next_starts_oldest_other_pending_job(bridge):
@@ -305,7 +353,7 @@ def test_next_button_promotes_auto_dispatched_workers_at_full_limit(bridge, tmp_
         _set_auto_dispatch(client, True)
         client.put("/api/settings/processing-limit", json={"processing_limit": 1})
         current = client.post("/api/v1/videos/generations", json={
-            "account_id": "account_1", "prompt": "已满并发",
+            "account_id": "account_1", "prompt": "已满并发", "auto_start": True,
         }).json()
         assert _wait_status(client, current["id"], set(web_api.ACTIVE))["status"] in web_api.ACTIVE
         token = "full-limit-task-binding-" + "a" * 32
@@ -316,7 +364,7 @@ def test_next_button_promotes_auto_dispatched_workers_at_full_limit(bridge, tmp_
             )
         for i in (2, 3):
             waiting = client.post("/api/v1/videos/generations", json={
-                "account_id": f"account_{i}", "prompt": f"已自动放行但等待名额{i}",
+                "account_id": f"account_{i}", "prompt": f"已自动放行但等待名额{i}", "auto_start": True,
             }).json()
             worker = client.app.state.video_pending[waiting["id"]]
             state = client.get(f"/api/v1/videos/generations/{waiting['id']}").json()
@@ -443,12 +491,13 @@ def test_setting_default_is_manual_and_persists(bridge):
     _set_auto_dispatch(client, True)
     assert client.get("/api/settings/video-submit-mode").json()["submit_mode"] == "auto"
     assert client.get("/api/settings/auto-dispatch").json()["auto_dispatch_enabled"] is True
+    assert client.get("/api/settings/next-task-timer").json()["enabled"] is True
 
 
 def test_auto_dispatch_interval_defaults_and_persists(bridge):
     client = bridge["client"]
     assert client.get("/api/settings/auto-dispatch-interval").json() == {
-        "auto_dispatch_interval_seconds": 5,
+        "auto_dispatch_interval_seconds": 60,
     }
 
     updated = client.put(
@@ -589,7 +638,7 @@ def test_worker_failure_stays_for_human_review_with_legacy_claude_setting(bridge
         _set_mode(client, "auto")
         _set_auto_dispatch(client, True)
         created = client.post("/api/v1/videos/generations", json={
-            "prompt": "异常后等待人工复查", "duration": 4,
+            "prompt": "异常后等待人工复查", "duration": 4, "auto_start": True,
         })
         assert created.status_code == 202, created.text
         state = _wait_status(client, created.json()["id"], {"needs_review"})
@@ -623,7 +672,7 @@ def test_worker_exception_reselects_largest_quota_account_and_restarts_once(brid
         )
         created = client.post(
             "/api/v1/videos/generations",
-            json={"prompt": "异常后换号", "duration": 4},
+            json={"prompt": "异常后换号", "duration": 4, "auto_start": True},
         )
         assert created.status_code == 202, created.text
 
@@ -679,7 +728,7 @@ def test_task_acceptance_switch_rejects_only_new_tasks(bridge):
     assert accepted.status_code == 202
 
 
-def test_auto_dispatch_can_prepare_manual_execution(bridge):
+def test_timer_enabled_still_queues_manual_job_at_creation(bridge):
     client = bridge["client"]
     _set_mode(client, "manual")
     _set_auto_dispatch(client, True)
@@ -688,10 +737,14 @@ def test_auto_dispatch_can_prepare_manual_execution(bridge):
         "prompt": "自动调度但人工发送", "duration": 4,
     })
     assert created.status_code == 202, created.text
-    state = _wait_status(client, created.json()["id"], set(web_api.ACTIVE))
-    assert state["status"] in web_api.ACTIVE
+    state = created.json()
+    assert state["status"] == "queued" and not state["web"]["dispatched_at"]
     assert state["web"]["submit_mode"] == "manual"
-    assert bridge["started"] == ["manual"]
+    assert bridge["started"] == []
+    multipart = client.post("/api/v1/videos", data={"prompt": "等待全局定时", "submit_mode": "auto"})
+    assert multipart.status_code == 202, multipart.text
+    job_id = multipart.json()["job_id"]
+    assert not client.get(f"/api/v1/videos/generations/{job_id}").json()["web"]["dispatched_at"]
 
 
 def test_manual_dispatch_can_start_automatic_execution(bridge):
@@ -774,12 +827,12 @@ def test_queued_auto_job_without_account_resumes_after_restart(bridge, tmp_path)
         client.put("/api/settings/processing-limit", json={"processing_limit": 1})
 
         blocker = client.post("/api/v1/videos/generations", json={
-            "prompt": "占住处理名额", "duration": 4,
+            "prompt": "占住处理名额", "duration": 4, "auto_start": True,
         }).json()
         _wait_status(client, blocker["id"], set(web_api.ACTIVE))
 
         probe = client.post("/api/v1/videos/generations", json={
-            "prompt": "重启后恢复", "duration": 4,
+            "prompt": "重启后恢复", "duration": 4, "auto_start": True,
         }).json()
         state = client.get(f"/api/v1/videos/generations/{probe['id']}").json()
         assert state["status"] == "queued"
@@ -853,7 +906,7 @@ def test_restart_auto_waits_for_processing_slot_before_allocating_account(bridge
         ).status_code == 200
         state = _wait_status(client, job["id"], set(web_api.ACTIVE))
         assert state["status"] in web_api.ACTIVE
-        assert state["account_id"] == "account_1"
+        assert state["account_id"] == "account_2"
         assert bridge["started"] == ["manual", "auto"]
 
 
@@ -896,8 +949,67 @@ def test_restart_auto_keeps_automatic_allocation_after_deferral(bridge, tmp_path
         assert (_resume_in_loop(client) if resume else client.portal.call(redispatch)) == 1
         state = _wait_status(client, job["id"], set(web_api.ACTIVE))
         assert state["status"] in web_api.ACTIVE
-        assert state["account_id"] == "account_1"
+        assert state["account_id"] == "account_2"
         assert bridge["started"] == ["auto"]
+
+
+def test_restart_exclusion_survives_restart_and_only_affects_its_own_job(bridge, tmp_path):
+    def wait_for_deferral(client, job_id):
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            state = client.get(f"/api/v1/videos/generations/{job_id}").json()
+            if state["web"]["next_retry_at"]:
+                break
+            time.sleep(0.01)
+        assert state["status"] == "queued"
+        assert state["account_id"] is None
+        assert state["web"]["next_retry_at"]
+        assert state["web"]["excluded_account_id"] == "account_1"
+
+    with bridge["session"]() as client:
+        _set_mode(client, "manual")
+        _set_auto_dispatch(client, False)
+        job = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_1", "prompt": "只有原账号时等待其他账号", "duration": 4,
+        }).json()
+        for _ in range(2):
+            response = client.post(f"/api/v1/videos/generations/{job['id']}/restart-auto")
+            assert response.status_code == 200, response.text
+            wait_for_deferral(client, job["id"])
+        assert bridge["started"] == []
+
+    # A new mount has no in-memory worker state; the exclusion must come from the DB.
+    with bridge["session"]() as client:
+        with application.db() as conn:
+            conn.execute("UPDATE video_web_jobs SET next_retry_at='' WHERE job_id=?", (job["id"],))
+        assert _resume_in_loop(client) == 1
+        wait_for_deferral(client, job["id"])
+        with application.db() as conn:
+            assert web_api.quota_summary(conn, "account_1")["reserved_seconds"] == 0
+
+        other = client.post("/api/v1/videos/generations", json={
+            "prompt": "其他任务仍可使用原账号", "duration": 4, "auto_start": True,
+        }).json()
+        assert _wait_status(client, other["id"], set(web_api.ACTIVE))["account_id"] == "account_1"
+        with application.db() as conn:
+            conn.executemany(
+                "INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
+                [("account_2", "账号二", "", str(tmp_path / "p2"), "2026-01-02"),
+                 ("account_3", "账号三", "", str(tmp_path / "p3"), "2026-01-03")],
+            )
+            conn.execute(
+                "INSERT INTO account_quota(account_id,day,reserved_seconds,consumed_seconds) "
+                "VALUES('account_2',?,0,20)", (web_api.local_day(),),
+            )
+            conn.execute("UPDATE video_web_jobs SET next_retry_at='' WHERE job_id=?", (job["id"],))
+
+        async def redispatch():
+            return client.app.state.video_redispatch()
+
+        assert client.portal.call(redispatch) == 1
+        state = _wait_status(client, job["id"], set(web_api.ACTIVE))
+        assert state["account_id"] == "account_3"
+        assert state["web"]["submit_mode"] == "auto"
 
 
 @pytest.mark.parametrize("occupied_status", [
@@ -958,7 +1070,7 @@ def test_resume_releases_only_old_automatic_queue_bindings(bridge, manual_select
         _set_auto_dispatch(client, False)
         client.put("/api/settings/processing-limit", json={"processing_limit": 1})
         blocker = client.post("/api/v1/videos/generations", json={
-            "account_id": "account_1", "prompt": "占住处理名额", "duration": 4,
+            "account_id": "account_1", "prompt": "占住处理名额", "duration": 4, "auto_start": True,
             "auto_start": True,
         }).json()
         assert _wait_status(client, blocker["id"], set(web_api.ACTIVE))["status"] in web_api.ACTIVE
