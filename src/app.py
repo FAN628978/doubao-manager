@@ -491,6 +491,11 @@ async def open_account_browser(account_id: str) -> BrowserContext:
                     page = await existing.new_page()
                     await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
             except Exception:
+                # 页面操作失败时保留仍运行的账号窗口，供人工检查。
+                if open_contexts.get(account_id) is existing and (
+                    browser is None or browser.is_connected()
+                ):
+                    raise
                 try:
                     await existing.close()
                 except Exception:

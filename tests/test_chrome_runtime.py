@@ -1,8 +1,11 @@
+import asyncio
 import io
 import json
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -46,6 +49,25 @@ def test_platform_detection():
     assert chrome_platform("Linux", "x86_64") == "linux64"
     with pytest.raises(ChromeInstallError):
         chrome_platform("Linux", "arm64")
+
+
+def test_account_navigation_error_retains_connected_window(monkeypatch):
+    import app as application
+
+    page = SimpleNamespace(
+        url="about:blank", bring_to_front=AsyncMock(),
+        goto=AsyncMock(side_effect=TimeoutError("navigation timed out")),
+    )
+    context = SimpleNamespace(browser=None, pages=[page], close=AsyncMock())
+    monkeypatch.setattr(application, "playwright_runtime", object())
+    monkeypatch.setattr(application, "open_contexts", {"account_1": context})
+    monkeypatch.setattr(application, "context_locks", {})
+
+    with pytest.raises(TimeoutError, match="navigation timed out"):
+        asyncio.run(application.open_account_browser("account_1"))
+
+    context.close.assert_not_awaited()
+    assert application.open_contexts["account_1"] is context
 
 
 def test_install_and_reuse_project_chrome(tmp_path):

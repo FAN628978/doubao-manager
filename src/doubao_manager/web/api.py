@@ -109,6 +109,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     # 每个任务从开始执行起就绑定自己的网页句柄。人工发送、异常复查和关联下载
     # 都优先复用该任务实际执行的标签页，避免按账号的最后一个页面猜测。
     prepared_pages: dict[str, object] = {}
+    # Detached tabs from automatic retries still keep their original window open.
+    previous_attempt_pages: dict[str, list[object]] = {}
     app.state.video_pending = pending
     app.state.video_prepared_pages = prepared_pages
     # Fire-and-forget tail work (H3 delivery, idle close) must outlive the worker
@@ -171,6 +173,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 continue
         return False
 
+    def has_previous_attempt_pages(account_id: str) -> bool:
+        pages = [page for page in previous_attempt_pages.get(account_id, [])
+                 if not page.is_closed()]
+        if pages:
+            previous_attempt_pages[account_id] = pages
+        else:
+            previous_attempt_pages.pop(account_id, None)
+        return bool(pages)
+
     async def close_account_after_idle(account_id: str, ignore_jobid: str) -> None:
         try:
             try:
@@ -181,7 +192,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             except ValueError:
                 delay = 30.0
             await asyncio.sleep(delay)
-            if close_browser is None or account_is_busy(account_id, ignore_jobid):
+            if (
+                close_browser is None
+                or account_is_busy(account_id, ignore_jobid)
+                or has_previous_attempt_pages(account_id)
+            ):
                 return
             try:
                 await close_browser(account_id)
@@ -293,6 +308,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             if account_is_busy(account_id, ignore_jobid=jobid):
                 await close_task_pages()
                 message = "同账号仍有其他任务，仅关闭当前任务网页"
+            elif has_previous_attempt_pages(account_id):
+                await close_task_pages()
+                message = "同账号仍有异常现场待检查，仅关闭当前任务网页"
             elif close_browser is None:
                 await close_task_pages()
                 message = "未配置浏览器窗口关闭功能，已关闭当前任务网页"
@@ -1416,21 +1434,18 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     prepared_pages.pop(jobid, None)
             if account_claimed:
                 await release_account_slot_if_finished(jobid, req.account_id)
-            auto_switched = False
             if (
                 worker_error_code
                 and auto_switch_allowed
                 and local_auto_switch_on_exception()
             ):
-                auto_switched = await auto_switch_after_exception(
+                await auto_switch_after_exception(
                     jobid,
                     req.account_id or "",
                     worker_error_code,
                 )
             if download_succeeded:
                 await cleanup_downloaded_browser(jobid, req.account_id)
-            elif not auto_switched:
-                schedule_idle_close(req.account_id, jobid)
 
     def store_image_asset(blob: bytes, filename: str) -> str:
         """Validate an uploaded image blob and persist it under data/web_assets."""
@@ -2342,7 +2357,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         }
 
     async def reset_generation(
-        jobid: str, *, rematch_account: bool = False, allow_unfinished: bool = False
+        jobid: str, *, rematch_account: bool = False, allow_unfinished: bool = False,
+        keep_previous_page: bool = False,
     ):
         """Reset an existing generation to queued without opening or submitting a page."""
         item = detail(jobid)
@@ -2418,6 +2434,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                              dispatched_at='', bypass_processing_limit=0,
                              phase='queued', phase_started_at=?, last_heartbeat_at=?{quota_reset}
                          WHERE job_id=?""", (now, now, jobid))
+            if keep_previous_page:
+                c.execute(
+                    "UPDATE video_web_jobs SET extension_binding_token='' WHERE job_id=?",
+                    (jobid,),
+                )
             message = (
                 f"任务已重置为待执行，解除原账号 {previous_account_id}，将重新匹配可用账号"
                 if rematch_account
@@ -2429,6 +2450,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if previous_account_id:
             await release_account_slot(jobid, previous_account_id)
         old = prepared_pages.pop(jobid, None)
+        if keep_previous_page:
+            if previous_account_id:
+                context = existing_browser(previous_account_id) if existing_browser else None
+                pages = [old] if old is not None else list(getattr(context, "pages", ()))
+                if pages:
+                    previous_attempt_pages.setdefault(previous_account_id, []).extend(pages)
+            return req
         if old is not None:
             try:
                 await old.close()
@@ -2461,11 +2489,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     async def auto_switch_after_exception(
         jobid: str, previous_account_id: str, error_code: str
-    ) -> bool:
+    ) -> None:
         """Best-effort one-shot account rotation for an automatic worker failure."""
         try:
-            await close_previous_browser_before_restart(jobid, previous_account_id)
-            req = await reset_generation(jobid, rematch_account=True)
+            idle_close = idle_close_tasks.pop(previous_account_id, None)
+            if idle_close is not None and not idle_close.done():
+                idle_close.cancel()
+            req = await reset_generation(
+                jobid, rematch_account=True, keep_previous_page=True
+            )
             req.submit_mode = "auto"
             with db() as c:
                 c.execute(
@@ -2488,7 +2520,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 previous_account_id or avoid_account_for(jobid),
                 auto_switch_allowed=False,
             )
-            return True
         except Exception as exc:
             logger.exception("Automatic account switch failed for job %s", jobid)
             with db() as c:
@@ -2506,7 +2537,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                             ts(),
                         ),
                     )
-            return False
 
     @app.post("/api/v1/videos/generations/{jobid}/prepare-manual", tags=["Doubao Web Video"])
     async def prepare_manual(jobid: str, x_api_key: Optional[str] = Header(None)):
@@ -3044,6 +3074,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
         was_open = (existing_browser(account_id) if existing_browser is not None else None) is not None
         await close_browser(account_id)
+        previous_attempt_pages.pop(account_id, None)
         for other_jobid, page in list(prepared_pages.items()):
             try:
                 if get_job(other_jobid)["account_id"] != account_id:
@@ -3220,7 +3251,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         account_id = item.get("account_id")
         if not account_id:
             raise HTTPException(409, "任务所属账号已删除")
-        # 人工确认后仍要在当前会话观察生成进度；取消准备阶段挂起的空闲关窗任务。
+        # 人工确认后仍要在当前会话观察生成进度，取消已有的空闲关窗任务。
         idle_close = idle_close_tasks.pop(account_id, None)
         if idle_close is not None and not idle_close.done():
             idle_close.cancel()
@@ -3261,6 +3292,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             if page is None:
                 page = await ctx.new_page()
                 created_page = True
+            await bind_task_page(jobid, page)
             if created_page:
                 await page.goto(url, wait_until="domcontentloaded", timeout=60000)
             await page.bring_to_front()
@@ -3346,11 +3378,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 jobid,
                 exc,
             )
-            if created_page and page is not None:
-                try:
-                    await page.close()
-                except Exception:
-                    pass
             raise
 
     def claim_recall(jobid: str, preserve_downloaded: bool = False) -> str:
@@ -3408,7 +3435,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     async def recall_worker(jobid: str, token: str, preserve_downloaded: bool = False):
         page = None
-        reused = False
         download_succeeded = False
         account_id = ""
         account_claimed = False
@@ -3417,6 +3443,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             account_id = item.get("account_id")
             await acquire_account_slot(jobid, account_id)
             account_claimed = True
+            idle_close = idle_close_tasks.pop(account_id, None)
+            if idle_close is not None and not idle_close.done():
+                idle_close.cancel()
             url = (item["web"].get("web_page_url") or "").strip()
             prepared = prepared_pages.get(jobid)
             is_manual = ((item["web"].get("submit_mode") or "auto") == "manual"
@@ -3428,7 +3457,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     # 这样用户在网页发送后 URL 已转成真实 /chat/<id> 时能一并记录下来。
                     if prepared is not None and not prepared.is_closed():
                         page = prepared
-                        reused = True
                         await bind_task_page(jobid, page)
                         try:
                             await page.bring_to_front()
@@ -3543,20 +3571,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             else:
                 emit(jobid, "needs_review", str(e)[:350], code="RECALL_EXCEPTION")
         finally:
-            # 下载失败时保留复用页面供人工检查；成功后的关闭策略在释放任务占用后统一判断。
-            if page is not None and not download_succeeded and not reused:
-                try:
-                    await page.close()
-                except Exception:
-                    pass
             release_recall(jobid, token)
             pending.pop(jobid, None)
             if account_claimed:
                 await release_account_slot_if_finished(jobid, account_id)
             if download_succeeded:
                 await cleanup_downloaded_browser(jobid, account_id, page=page)
-            if not download_succeeded:
-                schedule_idle_close(account_id, jobid)
 
     async def begin_recall(jobid: str, wait: bool = False, force_redownload: bool = False):
         item = detail(jobid)

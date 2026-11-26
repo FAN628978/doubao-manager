@@ -42,7 +42,19 @@ def bridge(tmp_path, monkeypatch):
 
     started = []
     execution_accounts = []
+    closed_accounts = []
+    failure_pages = []
     failures = {"remaining": 0}
+    completion = {"enabled": False}
+
+    class Page:
+        closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        async def close(self):
+            self.closed = True
 
     async def fake_perform(ctx, req, assets, target, status, page_url, binding,
                            on_manual_ready=None, confirmation_text="",
@@ -51,9 +63,13 @@ def bridge(tmp_path, monkeypatch):
         execution_accounts.append(req.account_id)
         if failures["remaining"]:
             failures["remaining"] -= 1
+            page = Page()
+            failure_pages.append(page)
+            await on_review_page(page)
             raise web_api.ReviewNeeded("WORKER_EXCEPTION", "模拟执行异常")
         # 每个 TestClient 使用自己的事件循环，阻塞事件必须在当前循环里创建。
-        await asyncio.Event().wait()
+        if not completion["enabled"]:
+            await asyncio.Event().wait()
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"video")
         return {"output": str(target),
@@ -63,11 +79,14 @@ def bridge(tmp_path, monkeypatch):
     async def fake_browser(account_id):
         return _Ctx()
 
+    async def fake_close_browser(account_id):
+        closed_accounts.append(account_id)
+
     # facade 会在 mount 时同步 perform，所以先替换再挂载。
     monkeypatch.setattr(web_api, "perform", fake_perform)
     monkeypatch.setattr(web_api, "automatic_step_delay", lambda mode: asyncio.sleep(0))
 
-    def session():
+    def session(*, track_browser_close=False):
         """一个挂载 = 一个进程；用 with 才能拿到贯穿多次请求的持久事件循环。
 
         TestClient 不在上下文里时每个请求各用一个 portal，worker 任务会在请求结束
@@ -79,6 +98,7 @@ def bridge(tmp_path, monkeypatch):
             get_job=application.get_job, browser=fake_browser,
             base_dir=tmp_path, downloads_dir=tmp_path / "videos",
             serialize=application.job_row,
+            close_browser=fake_close_browser if track_browser_close else None,
         )
         return TestClient(app_)
 
@@ -87,7 +107,10 @@ def bridge(tmp_path, monkeypatch):
         "session": session,
         "started": started,
         "execution_accounts": execution_accounts,
+        "closed_accounts": closed_accounts,
+        "failure_pages": failure_pages,
         "failures": failures,
+        "completion": completion,
     }
 
 
@@ -622,12 +645,13 @@ def test_auto_switch_on_exception_setting_defaults_off_and_persists(bridge):
 
 def test_worker_failure_stays_for_human_review_with_legacy_claude_setting(bridge, monkeypatch):
     monkeypatch.setenv("DOUBAO_AGENT_ENABLED", "1")
+    monkeypatch.setenv("DOUBAO_BROWSER_IDLE_CLOSE_SECONDS", "0")
     with application.db() as conn:
         conn.execute(
             "INSERT INTO local_settings(key,value) VALUES('claude_recovery_enabled','1')"
         )
     bridge["failures"]["remaining"] = 1
-    with bridge["session"]() as client:
+    with bridge["session"](track_browser_close=True) as client:
         assert client.get("/api/settings/claude-recovery").status_code == 404
         assert client.put(
             "/api/settings/claude-recovery", json={"claude_recovery_enabled": True}
@@ -647,6 +671,9 @@ def test_worker_failure_stays_for_human_review_with_legacy_claude_setting(bridge
         assert state["web"]["quota_state"] == "released"
         assert "recovery" not in state
         assert bridge["execution_accounts"] == ["account_1"]
+        assert not client.app.state.video_idle_close_tasks
+        assert bridge["closed_accounts"] == []
+        assert not bridge["failure_pages"][0].is_closed()
 
 
 def test_worker_exception_reselects_largest_quota_account_and_restarts_once(bridge, tmp_path):
@@ -663,7 +690,8 @@ def test_worker_exception_reselects_largest_quota_account_and_restarts_once(brid
         )
 
     bridge["failures"]["remaining"] = 1
-    with bridge["session"]() as client:
+    bridge["completion"]["enabled"] = True
+    with bridge["session"](track_browser_close=True) as client:
         _set_mode(client, "auto")
         _set_auto_dispatch(client, True)
         client.put(
@@ -676,23 +704,17 @@ def test_worker_exception_reselects_largest_quota_account_and_restarts_once(brid
         )
         assert created.status_code == 202, created.text
 
-        state = _wait_status(
-            client,
-            created.json()["id"],
-            set(web_api.ACTIVE),
-        )
-        deadline = time.time() + 10
-        while len(bridge["execution_accounts"]) < 2 and time.time() < deadline:
-            time.sleep(0.01)
-        state = client.get(
-            f"/api/v1/videos/generations/{created.json()['id']}"
-        ).json()
+        state = _wait_status(client, created.json()["id"], {"downloaded"})
 
         assert bridge["execution_accounts"][:2] == ["account_1", "account_1"]
         assert bridge["started"][:2] == ["auto", "auto"]
         assert state["account_id"] == "account_1"
-        assert state["status"] in web_api.ACTIVE
+        assert state["status"] == "downloaded"
         assert state["web"]["submit_mode"] == "auto"
+        events = client.get(f"/api/v1/videos/generations/{state['id']}/events").json()
+        assert any("同账号仍有异常现场待检查" in event["message"] for event in events)
+        assert bridge["closed_accounts"] == []
+        assert not bridge["failure_pages"][0].is_closed()
 
 
 def test_task_acceptance_switch_rejects_only_new_tasks(bridge):

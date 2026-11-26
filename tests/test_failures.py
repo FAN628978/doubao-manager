@@ -130,6 +130,7 @@ def test_recall_uses_persistent_database_lock(tmp_path, monkeypatch):
 def test_force_redownload_keeps_archived_status_while_recalling(tmp_path, monkeypatch):
     from fastapi import FastAPI
 
+    monkeypatch.setenv('DOUBAO_BROWSER_IDLE_CLOSE_SECONDS', '0')
     monkeypatch.setattr(application, 'DB_PATH', tmp_path / 'test.sqlite3')
     application.init_db()
     recover_interrupted_jobs(application.db)
@@ -146,18 +147,40 @@ def test_force_redownload_keeps_archived_status_while_recalling(tmp_path, monkey
 
     entered = threading.Event()
     release = threading.Event()
+    closed_accounts = []
 
-    async def blocking_browser(_account_id):
-        entered.set()
-        while not release.is_set():
-            await asyncio.sleep(0.02)
-        raise RuntimeError('forced recall failure')
+    class Page:
+        closed = False
+
+        async def goto(self, *_args, **_kwargs):
+            entered.set()
+            while not release.is_set():
+                await asyncio.sleep(0.02)
+            raise RuntimeError('forced recall failure')
+
+        def is_closed(self):
+            return self.closed
+
+        async def close(self):
+            self.closed = True
+
+    page = Page()
+
+    class Context:
+        async def new_page(self):
+            return page
+
+    async def fake_browser(_account_id):
+        return Context()
+
+    async def fake_close_browser(account_id):
+        closed_accounts.append(account_id)
 
     app2 = FastAPI()
     web_api.mount_video_api(app2, db=application.db, get_account=application.get_account,
-                            get_job=application.get_job, browser=blocking_browser,
+                            get_job=application.get_job, browser=fake_browser,
                             base_dir=tmp_path, downloads_dir=tmp_path / 'videos',
-                            serialize=application.job_row)
+                            serialize=application.job_row, close_browser=fake_close_browser)
     with TestClient(app2) as client:
         started = client.post('/api/v1/videos/generations/job_arch/recall?force_redownload=true')
         assert started.status_code == 200, started.text
@@ -177,6 +200,10 @@ def test_force_redownload_keeps_archived_status_while_recalling(tmp_path, monkey
             time.sleep(0.02)
         assert state['status'] == 'downloaded'
         assert state['web']['recall_state'] == ''
+        assert state['web']['error_code'] == 'RECALL_EXCEPTION'
+        assert app2.state.video_prepared_pages['job_arch'] is page
+        assert not page.is_closed()
+        assert closed_accounts == []
 
 
 @pytest.mark.parametrize('case,expected', [
