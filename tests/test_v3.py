@@ -660,6 +660,30 @@ def test_bulk_delete_jobs_and_delete_videos_permanently(tmp_path, monkeypatch):
             ).fetchone()[0] == 0
 
 
+def test_bulk_delete_accepts_large_archived_selection(tmp_path, monkeypatch):
+    monkeypatch.setattr(application, 'DB_PATH', tmp_path / 'manager.sqlite3')
+    selected = [f'archived-{number}' for number in range(1506)]
+    with TestClient(application.app) as client:
+        keep = client.post('/api/jobs', json={'prompt': '保留的任务'}).json()['id']
+        now = application.now_iso()
+        with application.db() as conn:
+            conn.executemany(
+                "INSERT INTO jobs(id, prompt, status, created_at, updated_at) "
+                "VALUES(?, '已归档任务', 'downloaded', ?, ?)",
+                ((job_id, now, now) for job_id in selected),
+            )
+            conn.executemany(
+                "INSERT INTO video_web_jobs(job_id, archived_at) VALUES(?, ?)",
+                ((job_id, now) for job_id in selected),
+            )
+
+        response = client.post('/api/jobs/bulk-delete', json={'job_ids': selected})
+        assert response.status_code == 200, response.text
+        assert response.json()['deleted'] == len(selected)
+        assert response.json()['job_ids'] == selected
+        assert [item['id'] for item in client.get('/api/jobs').json()] == [keep]
+
+
 def test_bulk_delete_rejects_running_jobs_atomically(tmp_path, monkeypatch):
     monkeypatch.setattr(application, 'DB_PATH', tmp_path / 'manager.sqlite3')
     monkeypatch.setattr(application, 'TRASH_DIR', tmp_path / 'trash')

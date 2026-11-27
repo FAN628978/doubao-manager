@@ -268,7 +268,7 @@ class JobUpdate(BaseModel):
 
 
 class JobBulkDelete(BaseModel):
-    job_ids: list[str] = Field(min_length=1, max_length=500)
+    job_ids: list[str] = Field(min_length=1)
 
 
 VALID_STATUSES = {"queued", "ready", "generating", "downloaded", "failed", "needs_review"}
@@ -1042,26 +1042,29 @@ async def bulk_delete_jobs(payload: JobBulkDelete):
     job_ids = list(dict.fromkeys(job_id.strip() for job_id in payload.job_ids if job_id.strip()))
     if not job_ids:
         raise HTTPException(status_code=422, detail="请选择要删除的任务")
-    placeholders = ",".join("?" for _ in job_ids)
+    running = getattr(app.state, "video_pending", {})
+    selected_ids = "SELECT job_id FROM bulk_delete_job_ids"
     with db() as conn:
-        rows = conn.execute(f"SELECT * FROM jobs WHERE id IN ({placeholders})", job_ids).fetchall()
+        conn.execute("BEGIN IMMEDIATE")
+        # Keep the full selection in one transaction without hitting SQLite's bind limit.
+        conn.execute("CREATE TEMP TABLE bulk_delete_job_ids (job_id TEXT PRIMARY KEY)")
+        conn.executemany("INSERT INTO bulk_delete_job_ids VALUES (?)", ((job_id,) for job_id in job_ids))
+        rows = conn.execute(f"SELECT * FROM jobs WHERE id IN ({selected_ids})").fetchall()
         found = {row["id"] for row in rows}
         missing = [job_id for job_id in job_ids if job_id not in found]
         if missing:
             raise HTTPException(status_code=404, detail=f"任务不存在：{', '.join(missing[:5])}")
+
+        busy = [row["id"] for row in rows
+                if row["status"] in JOB_DELETE_BLOCKED_STATUSES
+                or (row["id"] in running and not running[row["id"]].done())]
+        if busy:
+            raise HTTPException(status_code=409, detail=f"进行中的任务不能删除：{', '.join(busy[:5])}")
+
         web_rows = conn.execute(
-            f"SELECT * FROM video_web_jobs WHERE job_id IN ({placeholders})", job_ids
+            f"SELECT * FROM video_web_jobs WHERE job_id IN ({selected_ids})"
         ).fetchall()
-
-    running = getattr(app.state, "video_pending", {})
-    busy = [row["id"] for row in rows
-            if row["status"] in JOB_DELETE_BLOCKED_STATUSES
-            or (row["id"] in running and not running[row["id"]].done())]
-    if busy:
-        raise HTTPException(status_code=409, detail=f"进行中的任务不能删除：{', '.join(busy[:5])}")
-
-    row_by_id = {row["id"]: row for row in rows}
-    with db() as conn:
+        row_by_id = {row["id"]: row for row in rows}
         for web in web_rows:
             state = web["quota_state"] or ""
             duration = int(web["duration"] or 0)
@@ -1077,9 +1080,9 @@ async def bulk_delete_jobs(payload: JobBulkDelete):
                     "UPDATE account_quota SET reserved_seconds=MAX(0,reserved_seconds-?) WHERE account_id=? AND day=?",
                     (duration, account_id, day),
                 )
-        conn.execute(f"DELETE FROM video_web_events WHERE job_id IN ({placeholders})", job_ids)
-        conn.execute(f"DELETE FROM video_web_jobs WHERE job_id IN ({placeholders})", job_ids)
-        conn.execute(f"DELETE FROM jobs WHERE id IN ({placeholders})", job_ids)
+        conn.execute(f"DELETE FROM video_web_events WHERE job_id IN ({selected_ids})")
+        conn.execute(f"DELETE FROM video_web_jobs WHERE job_id IN ({selected_ids})")
+        conn.execute(f"DELETE FROM jobs WHERE id IN ({selected_ids})")
 
     release_processing = getattr(app.state, "video_release_processing_job", None)
     if release_processing is not None:
