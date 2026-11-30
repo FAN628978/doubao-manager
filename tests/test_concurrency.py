@@ -1377,3 +1377,74 @@ def test_stall_watchdog_interrupts_a_frozen_worker_and_releases_resources(tmp_pa
             await asyncio.wait_for(next_started.wait(), timeout=2)
 
     asyncio.run(asyncio.wait_for(run(), timeout=8))
+
+
+@pytest.mark.parametrize('status,manual_confirmation,takeover,has_session,expected', [
+    ('confirming', True, False, True, 'confirming'),
+    ('confirming', False, False, True, 'needs_review'),
+    ('configuring', False, False, False, 'needs_review'),
+    ('generating', False, False, True, 'generating'),
+    ('generating', False, False, False, 'needs_review'),
+    ('generating', False, True, True, 'generating'),
+])
+def test_stall_watchdog_respects_human_handoff_and_restores_result_watcher(
+    tmp_path, monkeypatch, status, manual_confirmation, takeover, has_session, expected
+):
+    monkeypatch.setenv('DOUBAO_TEST_MODE', '1')
+    db, get_account, get_job = _make_scheduling_db(tmp_path, ['account_1'])
+
+    async def run():
+        app = FastAPI()
+        browser_calls = []
+
+        async def fake_browser(account_id):
+            browser_calls.append(account_id)
+            await asyncio.Event().wait()
+
+        async def unexpected_submit(*args, **kwargs):
+            pytest.fail('Restoring a result watcher must never submit a generation')
+
+        monkeypatch.setattr(web_api, 'perform', unexpected_submit)
+        monkeypatch.setattr(web_api, 'send_composer_text', unexpected_submit)
+        web_api.mount_video_api(
+            app, db=db, get_account=get_account, get_job=get_job,
+            browser=fake_browser, base_dir=tmp_path,
+            downloads_dir=tmp_path / 'videos', serialize=dict,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url='http://local'
+        ) as client:
+            created = await client.post('/api/v1/videos/generations', json={
+                'account_id': 'account_1', 'prompt': 'original',
+                'submit_mode': 'auto', 'auto_start': False,
+            })
+            assert created.status_code == 202, created.text
+            jobid = created.json()['id']
+            old = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+            with db() as conn:
+                conn.execute('UPDATE jobs SET status=? WHERE id=?', (status, jobid))
+                conn.execute(
+                    'UPDATE video_web_jobs SET phase=?,phase_started_at=?,web_page_url=?, '
+                    'manual_confirmation_pending=?,operator_takeover=? WHERE job_id=?',
+                    (status, old, 'https://www.doubao.com/chat/original' if has_session else '',
+                     int(manual_confirmation), int(takeover), jobid),
+                )
+            interrupted = await app.state.video_stall_watchdog_once()
+            assert interrupted == int(expected == 'needs_review')
+            current = (await client.get(f'/api/v1/videos/generations/{jobid}')).json()
+            assert current['status'] == expected
+            watcher = app.state.video_pending.get(jobid)
+            if status == 'generating' and has_session and not takeover:
+                assert watcher is not None and not watcher.done()
+                assert current['web']['recall_state'] == 'recalling'
+                await asyncio.sleep(0)
+                assert browser_calls == ['account_1']
+                assert await app.state.video_stall_watchdog_once() == 0
+                assert app.state.video_pending[jobid] is watcher
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+            else:
+                assert watcher is None
+                assert browser_calls == []
+
+    asyncio.run(asyncio.wait_for(run(), timeout=5))

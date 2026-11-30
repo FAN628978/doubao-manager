@@ -1896,7 +1896,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     def start_worker(
         jobid, req, avoid_account_id: str = "", auto_switch_allowed: bool = True,
-        *, bypass_processing_limit: bool = False,
+        *, force_automatic: bool = False, bypass_processing_limit: bool = False,
     ):
         """Admit a queued job to the processing queue.
 
@@ -1940,10 +1940,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ensure_start_quota(jobid, req.account_id)
         with db() as c:
             c.execute("UPDATE video_web_jobs SET dispatched_at=?,dispatch_revoked=0 WHERE job_id=?", (ts(), jobid))
-            if bypass_processing_limit:
+            if force_automatic:
+                req.submit_mode = "auto"
                 c.execute(
-                    "UPDATE video_web_jobs SET bypass_processing_limit=1,submit_mode=? WHERE job_id=?",
-                    (req.submit_mode or "auto", jobid),
+                    "UPDATE video_web_jobs SET bypass_processing_limit=?,submit_mode='auto' WHERE job_id=?",
+                    (int(bypass_processing_limit), jobid),
                 )
         pending[jobid] = asyncio.create_task(
             worker(jobid, req, avoid_account_id, auto_switch_allowed)
@@ -2036,8 +2037,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             },
         ]
 
-    def next_pending_task(exclude_jobid: str = "") -> dict | None:
-        """Include dispatched tasks still waiting for a processing slot."""
+    def next_pending_task(exclude_jobid: str = "", *, include_dispatched: bool = True) -> dict | None:
+        """Return the earliest queued task eligible for this dispatch action."""
         with db() as c:
             row = c.execute(
                 "SELECT j.id,j.account_id,j.project_id,j.episode_id,j.shot_id,"
@@ -2045,8 +2046,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "FROM jobs j JOIN video_web_jobs w ON w.job_id=j.id "
                 "WHERE j.status='queued' AND j.id<>? "
                 "AND COALESCE(w.bypass_processing_limit,0)=0 "
+                "AND (? OR COALESCE(w.dispatched_at,'')='') "
                 "ORDER BY j.created_at ASC,j.rowid ASC LIMIT 1",
-                (exclude_jobid,),
+                (exclude_jobid, include_dispatched),
             ).fetchone()
         return dict(row) if row else None
 
@@ -2312,22 +2314,21 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             next_task = next_pending_task(jobid)
             if next_task is None:
                 raise HTTPException(409, "待处理队列中没有可手动放行的任务")
-            result = await dispatch_selected_task(next_task)
+            result = await dispatch_selected_task(next_task, bypass_processing_limit=True)
             timer = next_task_timer()
             if timer["enabled"]:
                 restart_timer_period(timer)
                 timer_changed.set()
             return result
 
-    async def dispatch_selected_task(next_task: dict):
+    async def dispatch_selected_task(next_task: dict, *, bypass_processing_limit: bool):
         next_jobid = next_task["id"]
         req = assemble_req(next_jobid)
         resolve_assets(req)
         if req.account_id and get_account(req.account_id)["archived"]:
             raise HTTPException(409, "账号已归档")
-        req.submit_mode = "auto"
         task = pending.get(next_jobid)
-        if task is not None and not task.done():
+        if bypass_processing_limit and task is not None and not task.done():
             async with processing_condition:
                 with db() as c:
                     c.execute(
@@ -2337,7 +2338,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 processing_condition.notify_all()
         else:
             start_worker(
-                next_jobid, req, avoid_account_for(next_jobid), bypass_processing_limit=True
+                next_jobid, req, avoid_account_for(next_jobid),
+                force_automatic=True, bypass_processing_limit=bypass_processing_limit,
             )
         started = detail(next_jobid)
         task_name = (
@@ -2348,12 +2350,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             )))
             or next_task["id"]
         )
+        limit_note = "（不受并发数量限制）" if bypass_processing_limit else ""
         return {
             "ok": True,
             "job_id": next_task["id"],
             "task_name": task_name,
             "account_id": started.get("account_id") or "",
-            "message": f"已取出下一个任务并自动执行（不受并发数量限制）：{task_name}",
+            "message": f"已取出下一个任务并自动执行{limit_note}：{task_name}",
         }
 
     async def reset_generation(
@@ -2432,6 +2435,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                              error_code='', error_class='', next_retry_at='',
                              recall_state='', recall_token='', recall_started_at='',
                              dispatched_at='', bypass_processing_limit=0,
+                             manual_confirmation_pending=0,
                              phase='queued', phase_started_at=?, last_heartbeat_at=?{quota_reset}
                          WHERE job_id=?""", (now, now, jobid))
             if keep_previous_page:
@@ -3223,6 +3227,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         raise HTTPException(409, "点击后无法确认是否发送成功；任务已转为需人工处理，禁止重复发送")
                     live = await persisted_url(page, after.get("url") or "")
                     emit(jobid, "confirming", "已发送任务提示词，等待发送确认语", url=live)
+                    with db() as c:
+                        c.execute(
+                            "UPDATE video_web_jobs SET manual_confirmation_pending=1 WHERE job_id=?",
+                            (jobid,),
+                        )
                     return detail(jobid)
         except Exception as exc:
             if not failure_recorded:
@@ -3259,6 +3268,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             raise HTTPException(409, "当前任务状态不允许补发确认语，禁止重复确认或重复生成")
         if bool(account_value(get_account(account_id), "paused", 0)):
             raise HTTPException(409, "账号已暂停使用，请先恢复账号")
+        task = pending.get(jobid)
+        if task is not None and not task.done():
+            raise HTTPException(409, "任务正在执行，请稍后再发送确认语")
+        if account_is_busy(account_id, ignore_jobid=jobid):
+            raise HTTPException(409, "该账号正在处理另一个任务，请等待账号空闲后再发送确认语")
         # 人工发送任务常停留在还没有真实会话 URL 的标签页上；有活动准备页就直接复用。
         prepared = prepared_pages.get(jobid)
         reusable = prepared is not None and not prepared.is_closed()
@@ -3345,7 +3359,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                           (next_status, now, jobid))
                 c.execute(
                     "UPDATE video_web_jobs SET phase=?,phase_started_at=?,"
-                    "last_heartbeat_at=? WHERE job_id=?",
+                    "last_heartbeat_at=?,manual_confirmation_pending=0 WHERE job_id=?",
                     (next_status, now, now, jobid),
                 )
                 if live and CHAT_PAGE_URL.search(live):
@@ -3370,6 +3384,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     reserve_quota(c, account_id, dur, day)
                 else:
                     c.execute("UPDATE video_web_jobs SET error_code='' WHERE job_id=?", (jobid,))
+            if not item["web"].get("operator_takeover"):
+                await begin_recall(jobid)
             return {"ok": True, "job_id": jobid, "preset_id": preset["id"],
                     "preset_name": preset["name"], "how": how,
                     "message": "确认语已发送"}
@@ -3417,7 +3433,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 )
                 c.execute(
                     "UPDATE video_web_jobs SET phase='generating',phase_started_at=?,"
-                    "last_heartbeat_at=?,error_code='',error_class='' WHERE job_id=?",
+                    "last_heartbeat_at=?,manual_confirmation_pending=0,"
+                    "error_code='',error_class='' WHERE job_id=?",
                     (now, now, jobid),
                 )
                 c.execute(
@@ -3943,9 +3960,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     if timer["enabled"] and timer["deadline_ms"] <= time.time() * 1000:
                         # Claim one period before dispatch. Missed periods never accumulate.
                         restart_timer_period(timer)
-                        task = next_pending_task()
-                        if task:
-                            await dispatch_selected_task(task)
+                        sync_processing_job_ids()
+                        if processing_slot_available():
+                            task = next_pending_task(include_dispatched=False)
+                            if task:
+                                await dispatch_selected_task(task, bypass_processing_limit=False)
                     delay = max(0, timer["deadline_ms"] / 1000 - time.time()) if timer["enabled"] else None
                 await asyncio.wait_for(timer_changed.wait(), timeout=delay)
             except asyncio.TimeoutError:
@@ -3993,7 +4012,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         """
         with db() as c:
             rows = c.execute(
-                "SELECT j.id,j.status,j.updated_at,w.phase_started_at "
+                "SELECT j.id,j.status,j.updated_at,w.phase_started_at,"
+                "w.manual_confirmation_pending,w.operator_takeover "
                 "FROM jobs j JOIN video_web_jobs w ON j.id=w.job_id "
                 f"WHERE j.status IN ({','.join('?' * len(ACTIVE))})",
                 tuple(ACTIVE),
@@ -4001,12 +4021,26 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         interrupted = 0
         for row in rows:
             jobid = row["id"]
+            if row["operator_takeover"]:
+                continue
             task = pending.get(jobid)
             if task is None or task.done():
+                # An explicit human hand-off has no worker by design, regardless
+                # of the task's original submit_mode.
+                if row["status"] == "confirming" and row["manual_confirmation_pending"]:
+                    continue
                 # Orphaned running row (worker vanished without a terminal emit).
                 age = _phase_age_seconds(row["phase_started_at"] or row["updated_at"])
                 if age is None or age < 120:
                     continue
+                if row["status"] == "generating":
+                    try:
+                        # Reattach to the original result; recall never resubmits.
+                        await begin_recall(jobid)
+                    except Exception:
+                        logger.exception("Could not restore result watcher for %s", jobid)
+                    else:
+                        continue
                 emit(
                     jobid,
                     "needs_review",

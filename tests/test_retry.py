@@ -511,6 +511,7 @@ def test_auto_submission_defaults_to_execution_and_pushes_result(tmp_path, monke
         assert updated_preset.status_code == 200, updated_preset.text
         created = client.post("/api/v1/videos/generations", json={
             "prompt": "默认自动执行并回推",
+            "auto_start": True,
             "duration": 4,
             "result_push_url": push_url,
             "result_push_token": push_token,

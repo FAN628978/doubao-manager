@@ -1039,7 +1039,9 @@ def test_send_confirmation_requires_explicit_confirmation_and_trusted_page(tmp_p
         with application.db() as c:
             c.execute("UPDATE video_web_jobs SET web_page_url='https://evil.example/chat/123' WHERE job_id=?", (job,))
         assert client.post(endpoint + '?confirm_send=true').status_code == 422
-def test_send_confirmation_sends_and_reserves_quota(tmp_path, monkeypatch):
+@pytest.mark.parametrize('submit_mode', ['manual', 'auto'])
+@pytest.mark.parametrize('initial_status', ['needs_review', 'confirming'])
+def test_send_confirmation_tracks_original_result(tmp_path, monkeypatch, submit_mode, initial_status):
     from fastapi import FastAPI
     import web_api
 
@@ -1052,10 +1054,10 @@ def test_send_confirmation_sends_and_reserves_quota(tmp_path, monkeypatch):
                   ('acc_send', 'send', '', str(tmp_path / 'profile'), '2026-10-28T00:00:00+00:00'))
         c.execute("INSERT INTO jobs(id,project_id,episode_id,shot_id,prompt,account_id,status,created_at,updated_at)"
                   " VALUES(?,?,?,?,?,?,?,?,?)",
-                  ('job_send', 'p', 'e', 's', 'prompt', 'acc_send', 'needs_review',
+                  ('job_send', 'p', 'e', 's', 'prompt', 'acc_send', initial_status,
                    '2026-10-28T00:00:00+00:00', '2026-10-28T00:00:00+00:00'))
-        c.execute("INSERT INTO video_web_jobs(job_id,ratio,duration,web_page_url,quota_state) VALUES(?,?,?,?,?)",
-                  ('job_send', '16:9', 4, target_page, 'released'))
+        c.execute("INSERT INTO video_web_jobs(job_id,ratio,duration,web_page_url,quota_state,submit_mode) VALUES(?,?,?,?,?,?)",
+                  ('job_send', '16:9', 4, target_page, 'released', submit_mode))
 
     class Page:
         def __init__(self):
@@ -1065,13 +1067,16 @@ def test_send_confirmation_sends_and_reserves_quota(tmp_path, monkeypatch):
             return None
 
         async def wait_for_timeout(self, _ms):
-            return None
+            await asyncio.sleep(0.01)
 
         async def bring_to_front(self):
             return None
 
         async def close(self):
             self.closed = True
+
+        def is_closed(self):
+            return self.closed
 
     page = Page()
 
@@ -1083,23 +1088,39 @@ def test_send_confirmation_sends_and_reserves_quota(tmp_path, monkeypatch):
         return Ctx()
 
     state = {'failed': False, 'runningLast': False, 'generationStarted': False,
-             'awaitingConfirm': True, 'videoCards': 0, 'text': ''}
+             'awaitingConfirm': True, 'videoCards': 0, 'text': '', 'url': target_page}
+    result_ready = threading.Event()
 
     async def fake_read_state(_page):
-        return dict(state)
+        current = dict(state)
+        if result_ready.is_set():
+            current.update(videoCards=1, runningLast=False)
+        return current
 
     send_calls = []
 
     async def fake_send(_page, text):
         assert text == '确认采用当前参数并开始生成。'
         send_calls.append(text)
+        state.update(awaitingConfirm=False, generationStarted=True, runningLast=True)
 
     async def fake_wait_sent(_page, _before, _baseline, _timeout):
         return 'sent', dict(state)
 
+    downloads = []
+
+    async def fake_download(_page, _known, target, **kwargs):
+        assert _page is page
+        assert kwargs['card_index'] == 0
+        downloads.append(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b'generated-video')
+        return {'output': str(target), 'video_url': 'https://www.doubao.com/result.mp4'}
+
     monkeypatch.setattr(web_api, 'read_state', fake_read_state)
     monkeypatch.setattr(web_api, 'send_composer_text', fake_send)
     monkeypatch.setattr(web_api, 'wait_confirm_send', fake_wait_sent)
+    monkeypatch.setattr(web_api, 'download_result_video', fake_download)
 
     app2 = FastAPI()
     web_api.mount_video_api(app2, db=application.db, get_account=application.get_account,
@@ -1140,11 +1161,36 @@ def test_send_confirmation_sends_and_reserves_quota(tmp_path, monkeypatch):
         assert duplicate.status_code == 409
         assert len(send_calls) == 1
 
+        # Reproduce the former two-minute false alarm while the page is generating.
+        from datetime import datetime, timedelta, timezone
+        with application.db() as c:
+            c.execute(
+                "UPDATE video_web_jobs SET phase_started_at=? WHERE job_id='job_send'",
+                ((datetime.now(timezone.utc) - timedelta(seconds=180)).isoformat(),),
+            )
+        assert client.portal.call(app2.state.video_stall_watchdog_once) == 0
+        current = client.get('/api/v1/videos/generations/job_send').json()
+        assert current['status'] == 'generating'
+        assert current['web']['recall_state'] == 'recalling'
+        assert current['web']['quota_state'] == 'reserved'
+        assert not app2.state.video_pending['job_send'].done()
+
+        result_ready.set()
+        for _ in range(200):
+            current = client.get('/api/v1/videos/generations/job_send').json()
+            if current['status'] == 'downloaded':
+                break
+            time.sleep(0.01)
+        assert current['status'] == 'downloaded', current
+        assert len(downloads) == 1
+        assert len(send_calls) == 1
+
     with application.db() as c:
         w = c.execute("SELECT quota_state FROM video_web_jobs WHERE job_id='job_send'").fetchone()
-        assert w['quota_state'] == 'reserved'
-        q = c.execute("SELECT reserved_seconds FROM account_quota WHERE account_id='acc_send'").fetchone()
-        assert q['reserved_seconds'] == 4
+        assert w['quota_state'] == 'consumed'
+        q = c.execute("SELECT reserved_seconds,consumed_seconds FROM account_quota WHERE account_id='acc_send'").fetchone()
+        assert q['reserved_seconds'] == 0
+        assert q['consumed_seconds'] == 4
         ev = c.execute("SELECT message FROM video_web_events WHERE job_id='job_send'").fetchall()
         assert any('人工发送确认语预设' in e['message'] for e in ev)
 

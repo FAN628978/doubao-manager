@@ -251,6 +251,7 @@ def test_shared_timer_dispatches_one_per_period_without_panels(bridge):
     with bridge["session"]() as client:
         _set_mode(client, "manual")
         _set_auto_dispatch(client, False)
+        client.put("/api/settings/processing-limit", json={"processing_limit": 0})
         assert client.patch(path, json={"interval_seconds": 0}).status_code == 422
         initial = client.patch(path, json={"interval_seconds": 1}).json()
         assert not initial["enabled"] and initial["deadline_ms"] == 0
@@ -277,7 +278,8 @@ def test_shared_timer_dispatches_one_per_period_without_panels(bridge):
             def released_count():
                 with application.db() as conn:
                     return conn.execute(
-                        "SELECT COUNT(*) FROM video_web_jobs WHERE bypass_processing_limit=1"
+                        "SELECT COUNT(*) FROM video_web_jobs WHERE dispatched_at<>'' "
+                        "AND submit_mode='auto' AND bypass_processing_limit=0"
                     ).fetchone()[0]
 
             for expected in (1, 2):
@@ -290,6 +292,52 @@ def test_shared_timer_dispatches_one_per_period_without_panels(bridge):
             assert stopped["deadline_ms"] == 0 and stopped["interval_seconds"] == 1
             time.sleep(1.2)
             assert released_count() == 2
+        finally:
+            loop.cancel()
+
+
+def test_global_timer_skips_full_processing_queue(bridge, tmp_path):
+    path = "/api/settings/next-task-timer"
+    with application.db() as conn:
+        conn.execute(
+            "INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
+            ("account_2", "账号二", "", str(tmp_path / "p2"), "2026-01-02"),
+        )
+    with bridge["session"]() as client:
+        client.put("/api/settings/processing-limit", json={"processing_limit": 1})
+        current = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_1", "prompt": "占用唯一名额", "auto_start": True,
+        }).json()
+        _wait_status(client, current["id"], set(web_api.ACTIVE))
+        waiting = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_1", "prompt": "已经手动放行，等待同一账号",
+        }).json()
+        assert client.post(f"/api/v1/videos/generations/{waiting['id']}/dispatch").status_code == 200
+        next_job = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_2", "prompt": "等待全局倒计时",
+        }).json()
+        enabled = client.patch(path, json={"enabled": True, "interval_seconds": 1}).json()
+        loop = client.portal.start_task_soon(client.app.state.video_next_task_timer)
+        try:
+            for _ in range(60):
+                timer = client.patch(path, json={}).json()
+                if timer["revision"] >= enabled["revision"] + 2:
+                    break
+                time.sleep(0.05)
+            assert timer["revision"] >= enabled["revision"] + 2
+            untouched = client.get(f"/api/v1/videos/generations/{next_job['id']}").json()
+            ordinary = client.get(f"/api/v1/videos/generations/{waiting['id']}").json()
+            assert untouched["status"] == "queued"
+            assert not untouched["web"]["dispatched_at"]
+            assert ordinary["web"]["submit_mode"] == "manual"
+            assert not ordinary["web"]["bypass_processing_limit"]
+
+            client.put("/api/settings/processing-limit", json={"processing_limit": 2})
+            started = _wait_status(client, next_job["id"], set(web_api.ACTIVE), timeout=4)
+            assert started["status"] in web_api.ACTIVE
+            assert started["web"]["submit_mode"] == "auto"
+            assert not started["web"]["bypass_processing_limit"]
+            assert client.get("/api/v1/videos/queue/status").json()["processing"] == 2
         finally:
             loop.cancel()
 

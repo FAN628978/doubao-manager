@@ -37,7 +37,7 @@
     const timer = document.createElement("span");
     timer.className = "db-next-timer";
     timer.innerHTML = `
-      <label title="所有任务共用一个倒计时，每轮执行一个排队任务"><input type="checkbox" role="switch">全局定时</label>
+      <label title="所有任务共用一个倒计时。到点且有并发名额时放行一个任务"><input type="checkbox" role="switch">全局定时</label>
       <input type="number" aria-label="倒计时秒数" min="1" max="86400" step="1" value="60" required>
       <span>秒</span>`;
     const toggle = timer.querySelector('[role="switch"]');

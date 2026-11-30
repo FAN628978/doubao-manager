@@ -929,6 +929,9 @@ async def download_result_video(page, known_urls, target: Path, card_index: int 
     offline fixtures still exercise the adapter.
     """
     url, save, panel = await open_result_detail(page, known_urls, card_index, allow_known)
+    if url is None and save is None and not panel:
+        await page.wait_for_timeout(30_000)
+        url, save, panel = await open_result_detail(page, known_urls, card_index, allow_known)
     if save is not None:
         if on_ready is not None:
             await on_ready()

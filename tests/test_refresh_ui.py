@@ -1481,3 +1481,51 @@ def test_account_list_paginates_and_search_resets_to_first_page():
                 await browser.close()
 
     asyncio.run(run())
+
+
+def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh():
+    async def run():
+        server = Server()
+        template = server.accounts[0]
+        server.accounts = [
+            {**template, "id": f"account_{index:02d}", "name": f"账号{index:02d}", "sequence": index}
+            for index in range(1, 22)
+        ]
+        server.accounts[0]["name"] = "Studio"
+        server.accounts[-1].update(name=" studio ", paused=True)
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await _open_page(browser, server)
+                await page.get_by_role("button", name="账号管理").click()
+                duplicate_filter = page.locator("#accountDuplicateFilter")
+                table = page.locator("#accountsTable")
+                marks = table.get_by_text("重名", exact=True)
+                await page.get_by_role("button", name="只看重名（2）", exact=True).wait_for()
+                assert await marks.count() == 1
+
+                await page.fill("#accountSearch", "account_01")
+                assert await marks.count() == 1
+                await page.fill("#accountSearch", "")
+                await page.get_by_role("button", name="下一页").click()
+                assert await marks.count() == 1
+
+                await duplicate_filter.click()
+                assert await duplicate_filter.get_attribute("aria-pressed") == "true"
+                assert await table.locator("tr").count() == 2
+                assert await marks.count() == 2
+                assert await table.get_by_text("已暂停", exact=True).count() == 1
+                assert await page.locator("#accountPagination").is_hidden()
+
+                server.accounts[-1]["name"] = "另一账号"
+                await page.locator("#view-accounts").get_by_role("button", name="刷新").click()
+                await table.get_by_text("没有发现重名账号。").wait_for()
+                assert await duplicate_filter.inner_text() == "只看重名（0）"
+
+                await duplicate_filter.click()
+                assert await duplicate_filter.get_attribute("aria-pressed") == "false"
+                assert await table.locator("tr").count() == 20
+            finally:
+                await browser.close()
+
+    asyncio.run(run())

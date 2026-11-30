@@ -15,6 +15,7 @@
   state.accountPage=1;
   state.accountPageSize=20;
   state.accountQuery='';
+  state.showDuplicateAccounts=false;
   const viewNames = {overview:'工作概览',accounts:'账号管理',jobs:'分镜任务',integration:'API 接入'};
   const statusLabels = {queued:['排队中','yellow'],ready:['待人工提交','blue'],opening:['打开页面','blue'],configuring:['配置参数','blue'],uploading:['上传素材','blue'],downloading:['下载视频','blue'],submitting:['提交中','blue'],confirming:['发送确认语','blue'],generating:['生成中','blue'],awaiting_manual_send:['待人工发送','yellow'],needs_review:['需人工处理','red'],downloaded:['已归档','green'],failed:['失败','red']};
   const $ = (id) => document.getElementById(id);
@@ -201,7 +202,7 @@
   }
   function renderAutoSwitchOnExceptionSettingToggle(){const toggle=$('autoSwitchOnExceptionSettingToggle'),status=$('autoSwitchOnExceptionSettingState');if(!toggle||!status)return;const active=state.settingAutoSwitchOnException;toggle.checked=active;status.textContent=active?'已开启 · 首次异常自动换号执行':'已关闭 · 异常任务不自动换号'}
   function setAutoSwitchOnExceptionSetting(active){state.settingAutoSwitchOnException=Boolean(active);renderAutoSwitchOnExceptionSettingToggle()}
-  function renderAutomationSettingToggles(){const acceptanceToggle=$('taskAcceptanceSettingToggle'),acceptanceState=$('taskAcceptanceSettingState'),acceptanceFlow=$('acceptanceFlowState'),dispatchToggle=$('autoDispatchSettingToggle'),dispatchState=$('autoDispatchSettingState'),executionToggle=$('autoExecutionSettingToggle'),executionState=$('autoExecutionSettingState'),dispatchFlow=$('dispatchFlowState'),executionFlow=$('executionFlowState');if(acceptanceToggle){acceptanceToggle.checked=state.settingAcceptingTasks;acceptanceState.textContent=state.settingAcceptingTasks?'接受中 · 新任务可以正常提交':'已停止 · 拒绝接收新任务'}if(acceptanceFlow){acceptanceFlow.textContent=state.settingAcceptingTasks?'接受新任务':'停止接收任务';acceptanceFlow.classList.toggle('flow-start',state.settingAcceptingTasks);acceptanceFlow.classList.toggle('flow-stop',!state.settingAcceptingTasks)}if(dispatchToggle){dispatchToggle.checked=state.settingAutoDispatch;dispatchState.textContent=state.settingAutoDispatch?'已开启 · 每轮放行一个任务':'已关闭 · 新任务先进入待处理'}if(executionToggle){executionToggle.checked=state.settingAutoExecution;executionState.textContent=state.settingAutoExecution?'已开启 · 脚本自动发送并完成流程':'已关闭 · 准备页面后等待人工发送'}if(dispatchFlow)dispatchFlow.textContent=state.settingAutoDispatch?'按全局倒计时放行':'等待手动放行';if(executionFlow)executionFlow.textContent=(state.settingAutoDispatch || state.settingAutoExecution)?'自动执行完整流程':'准备后人工发送'}
+  function renderAutomationSettingToggles(){const acceptanceToggle=$('taskAcceptanceSettingToggle'),acceptanceState=$('taskAcceptanceSettingState'),acceptanceFlow=$('acceptanceFlowState'),dispatchToggle=$('autoDispatchSettingToggle'),dispatchState=$('autoDispatchSettingState'),executionToggle=$('autoExecutionSettingToggle'),executionState=$('autoExecutionSettingState'),dispatchFlow=$('dispatchFlowState'),executionFlow=$('executionFlowState');if(acceptanceToggle){acceptanceToggle.checked=state.settingAcceptingTasks;acceptanceState.textContent=state.settingAcceptingTasks?'接受中 · 新任务可以正常提交':'已停止 · 拒绝接收新任务'}if(acceptanceFlow){acceptanceFlow.textContent=state.settingAcceptingTasks?'接受新任务':'停止接收任务';acceptanceFlow.classList.toggle('flow-start',state.settingAcceptingTasks);acceptanceFlow.classList.toggle('flow-stop',!state.settingAcceptingTasks)}if(dispatchToggle){dispatchToggle.checked=state.settingAutoDispatch;dispatchState.textContent=state.settingAutoDispatch?'已开启 · 有并发名额时放行':'已关闭 · 新任务先进入待处理'}if(executionToggle){executionToggle.checked=state.settingAutoExecution;executionState.textContent=state.settingAutoExecution?'已开启 · 脚本自动发送并完成流程':'已关闭 · 准备页面后等待人工发送'}if(dispatchFlow)dispatchFlow.textContent=state.settingAutoDispatch?'按全局倒计时放行':'等待手动放行';if(executionFlow)executionFlow.textContent=(state.settingAutoDispatch || state.settingAutoExecution)?'自动执行完整流程':'准备后人工发送'}
   function setTaskAcceptanceSetting(active){state.settingAcceptingTasks=Boolean(active);renderAutomationSettingToggles()}
   function setAutoDispatchSetting(active){state.settingAutoDispatch=Boolean(active);renderAutomationSettingToggles()}
   function updateScheduledDispatchCountdown(now=new Date()){const target=$('scheduledDispatchCountdown'),time=$('scheduledDispatchTimeSetting');if(!target)return;if(!state.settingScheduledDispatch){target.textContent='定时已关闭 · 可先设置执行时间';return}const selectedTime=time?.value||state.scheduledDispatchTime||'02:00',[hour,minute]=selectedTime.split(':').map(Number),next=new Date(now);next.setHours(hour,minute,0,0);const pad=value=>String(value).padStart(2,'0'),today=`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`,isPreview=selectedTime!==state.scheduledDispatchTime||state.settingScheduledDispatch!==state.scheduledDispatchEnabled,alreadyRan=!isPreview&&state.scheduledDispatchLastDate===today,nowMinutes=now.getHours()*60+now.getMinutes(),targetMinutes=hour*60+minute;if(alreadyRan||nowMinutes>targetMinutes)next.setDate(next.getDate()+1);const remaining=Math.max(0,next.getTime()-now.getTime());if(!remaining){target.textContent='倒计时 00:00:00 · 等待执行';return}const seconds=Math.floor(remaining/1000),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds%3600/60);target.textContent=`距离下次执行还有 ${pad(hours)}:${pad(minutes)}:${pad(seconds%60)}`}
@@ -268,7 +269,53 @@
   function jobAccountOrder(accountId){const account=state.accounts.find(item=>item.id===accountId);return account&&Number(account.sequence)?String(Number(account.sequence)).padStart(2,'0'):'—';}
   function renderOverview(){const jobs=state.jobs.slice(0,5);$('overviewJobs').innerHTML=jobs.length?`<div class="mini-list">${jobs.map(j=>{const label=[j.project_id,j.episode_id,j.shot_id].filter(Boolean).join(' / ')||j.id;return `<div class="mini-row"><div class="avatar">${esc(jobAccountOrder(j.account_id))}</div><div class="mini-info"><strong>${esc(label)}</strong><span>${esc((j.prompt||'').slice(0,65))}${(j.prompt||'').length>65?'…':''}</span></div>${statusPill(j.status)}</div>`}).join('')}</div>`:`<div class="empty"><div class="empty-icon">▤</div>还没有任务。创建一个分镜任务开始使用。</div>`;}
   function changeAccountPage(delta){state.accountPage+=Number(delta)||0;renderAccounts()}
-  function renderAccounts(){const q=($('accountSearch')?.value||'').trim().toLowerCase();if(q!==state.accountQuery){state.accountQuery=q;state.accountPage=1}const list=state.accounts.filter(a=>`${a.name} ${a.note} ${a.id}`.toLowerCase().includes(q)),pageSize=state.accountPageSize,totalPages=Math.max(1,Math.ceil(list.length/pageSize));state.accountPage=Math.min(Math.max(1,state.accountPage),totalPages);const start=(state.accountPage-1)*pageSize,pageList=list.slice(start,start+pageSize);if($('accountCountLabel'))$('accountCountLabel').textContent=`${state.accounts.length} 个档案 · 显示 ${list.length} 个${list.length>pageSize?` · 第 ${state.accountPage}/${totalPages} 页`:''}`;if($('accountQuotaTotal'))$('accountQuotaTotal').textContent=quotaDuration(state.accounts.reduce((sum,a)=>sum+(Number(a.quota?.remaining_seconds)||0),0));$('accountsTable').innerHTML=pageList.length?pageList.map(a=>`<tr><td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td><td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="cell-title">${esc(a.name)}</div><div class="cell-sub">${esc(a.note||a.id)}</div></div></div></td><td>${a.paused?' <span class="pill yellow">已暂停</span>':''}<div class="cell-sub">优先级 ${Number(a.priority)||0}</div></td><td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td><td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td><td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td></tr>`).join(''):`<tr><td colspan="7"><div class="empty"><div class="empty-icon">◎</div>没有匹配的账号档案。点击“添加账号档案”创建。</div></td></tr>`;const pager=$('accountPagination');if(pager){pager.classList.toggle('hidden',list.length<=pageSize);pager.innerHTML=`<span>第 ${state.accountPage} / ${totalPages} 页 · 本页 ${pageList.length} 个</span><div><button class="btn small" onclick="changeAccountPage(-1)" ${state.accountPage<=1?'disabled':''}>← 上一页</button><button class="btn small" onclick="changeAccountPage(1)" ${state.accountPage>=totalPages?'disabled':''}>下一页 →</button></div>`}}
+  function toggleDuplicateAccounts(){
+    clearPendingButtonInteraction();
+    state.showDuplicateAccounts=!state.showDuplicateAccounts;
+    state.accountPage=1;
+    renderAccounts();
+  }
+  function renderAccounts(){
+    const q=($('accountSearch')?.value||'').trim().toLowerCase();
+    if(q!==state.accountQuery){state.accountQuery=q;state.accountPage=1}
+
+    const nameKey=account=>(account.name||'').trim().toLowerCase();
+    const nameCounts=new Map();
+    for(const account of state.accounts){
+      const name=nameKey(account);
+      if(name)nameCounts.set(name,(nameCounts.get(name)||0)+1);
+    }
+    const duplicateIds=new Set(state.accounts.filter(a=>nameCounts.get(nameKey(a))>1).map(a=>a.id));
+    const duplicateFilter=$('accountDuplicateFilter');
+    duplicateFilter.textContent=`只看重名（${duplicateIds.size}）`;
+    duplicateFilter.setAttribute('aria-pressed',String(state.showDuplicateAccounts));
+    duplicateFilter.classList.toggle('primary',state.showDuplicateAccounts);
+
+    const list=state.accounts.filter(a=>
+      (!state.showDuplicateAccounts||duplicateIds.has(a.id))&&`${a.name} ${a.note} ${a.id}`.toLowerCase().includes(q)
+    );
+    const pageSize=state.accountPageSize,totalPages=Math.max(1,Math.ceil(list.length/pageSize));
+    state.accountPage=Math.min(Math.max(1,state.accountPage),totalPages);
+    const start=(state.accountPage-1)*pageSize,pageList=list.slice(start,start+pageSize);
+    if($('accountCountLabel'))$('accountCountLabel').textContent=`${state.accounts.length} 个档案 · 显示 ${list.length} 个${list.length>pageSize?` · 第 ${state.accountPage}/${totalPages} 页`:''}`;
+    if($('accountQuotaTotal'))$('accountQuotaTotal').textContent=quotaDuration(state.accounts.reduce((sum,a)=>sum+(Number(a.quota?.remaining_seconds)||0),0));
+    const emptyMessage=state.showDuplicateAccounts
+      ?(duplicateIds.size?'没有匹配的重名账号。':'没有发现重名账号。')
+      :'没有匹配的账号档案。点击“添加账号档案”创建。';
+    $('accountsTable').innerHTML=pageList.length?pageList.map(a=>`<tr>
+      <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
+      <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">重名</span>':''}</div><div class="cell-sub">${esc(a.note||a.id)}</div></div></div></td>
+      <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}<div class="cell-sub">优先级 ${Number(a.priority)||0}</div></td>
+      <td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td>
+      <td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td>
+      <td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td>
+    </tr>`).join(''):`<tr><td colspan="7"><div class="empty"><div class="empty-icon">◎</div>${emptyMessage}</div></td></tr>`;
+    const pager=$('accountPagination');
+    if(pager){
+      pager.classList.toggle('hidden',list.length<=pageSize);
+      pager.innerHTML=`<span>第 ${state.accountPage} / ${totalPages} 页 · 本页 ${pageList.length} 个</span><div><button class="btn small" onclick="changeAccountPage(-1)" ${state.accountPage<=1?'disabled':''}>← 上一页</button><button class="btn small" onclick="changeAccountPage(1)" ${state.accountPage>=totalPages?'disabled':''}>下一页 →</button></div>`;
+    }
+  }
   function accountOptions(selected,emptyLabel='暂不指定'){return `<option value="">${esc(emptyLabel)}</option>`+state.accounts.map(a=>`<option value="${esc(a.id)}" ${a.id===selected?'selected':''} ${a.paused&&a.id!==selected?'disabled':''}>${esc(a.name)}${a.paused?' · 已暂停':''} · 优先级${Number(a.priority)||0}${a.browser_open?' · 窗口打开':''} · 剩${a.quota?.remaining_seconds??0}s</option>`).join('');}
   function fillAccountSelect(){$('jobAccount').innerHTML=accountOptions('');}
   const statusHints = {queued:'等待本机开始；进入处理前才分配账号',ready:'等待人工提交',opening:'正在打开豆包页面',configuring:'正在配置参数',uploading:'正在上传素材',submitting:'正在提交',generating:'确认语已发送，等待豆包生成',confirming:'豆包要求确认，正在发送确认语',awaiting_manual_send:'页面已填好，可以执行“确认发送”',downloading:'已检测到视频，正在下载归档',needs_review:'需要人工打开任务页面检查',downloaded:'视频已下载；确认无误后点“归档”',failed:'任务已停止，可重新准备'};

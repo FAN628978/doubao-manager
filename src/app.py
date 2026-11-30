@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
@@ -28,7 +29,9 @@ from doubao_manager.windows_taskbar import (
 )
 
 SOURCE_DIR = Path(__file__).resolve().parent
-BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else SOURCE_DIR.parent
+APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else SOURCE_DIR.parent
+MAC_DATA_HOME = os.getenv("DOUBAO_MAC_DATA_HOME")
+BASE_DIR = Path(MAC_DATA_HOME).expanduser().resolve() if MAC_DATA_HOME else APP_DIR
 STATIC_DIR = SOURCE_DIR / "static"
 DATA_DIR = BASE_DIR / "data"
 PROFILES_DIR = DATA_DIR / "profiles"
@@ -511,7 +514,7 @@ async def open_account_browser(account_id: str) -> BrowserContext:
         profile_dir.mkdir(parents=True, exist_ok=True)
         download_dir.mkdir(parents=True, exist_ok=True)
         try:
-            project_browser = resolve_project_chrome(BASE_DIR)
+            project_browser = resolve_project_chrome(APP_DIR)
             browser_options = (
                 {"executable_path": str(project_browser)}
                 if project_browser is not None
@@ -524,7 +527,7 @@ async def open_account_browser(account_id: str) -> BrowserContext:
                 downloads_path=str(download_dir),
                 no_viewport=True,
                 locale="zh-CN",
-                args=["--start-maximized", *extension_launch_args(BASE_DIR)],
+                args=["--start-maximized", *extension_launch_args(APP_DIR)],
                 **browser_options,
             )
             title_script = account_title_script(sequence)

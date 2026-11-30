@@ -139,6 +139,16 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
                 sent = await client.post(
                     f'/api/v1/videos/generations/{jobid}/send?confirm_send=true')
                 assert sent.status_code == 200, sent.text
+                assert sent.json()['web']['manual_confirmation_pending'] == 1
+                from datetime import datetime, timedelta, timezone
+                with application.db() as conn:
+                    conn.execute(
+                        'UPDATE video_web_jobs SET phase_started_at=? WHERE job_id=?',
+                        ((datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(), jobid),
+                    )
+                assert await bridge.state.video_stall_watchdog_once() == 0
+                waiting = (await client.get(f'/api/v1/videos/generations/{jobid}')).json()
+                assert waiting['status'] == 'confirming'
                 for _ in range(80):
                     if await page.locator('.block-video-x').count():
                         break
@@ -154,6 +164,7 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
                         break
                     await asyncio.sleep(0.1)
                 assert state['status'] == 'downloaded', state
+                assert state['web']['manual_confirmation_pending'] == 0
                 assert state['web']['result_source'] == 'manual_web_link'
                 archived = tmp_path / state['video_path']
                 assert archived.read_bytes() == MP4

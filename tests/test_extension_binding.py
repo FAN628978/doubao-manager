@@ -270,6 +270,8 @@ def test_extension_quota_cleanup_keeps_one_second_less_than_current_task(tmp_pat
                 "INSERT INTO jobs(id,project_id,episode_id,shot_id,prompt,status,created_at,updated_at) "
                 "VALUES('job_probe','','','','prompt','queued','2026-01-01','2026-01-01')"
             )
+            # The second account must be idle before automatic allocation can use it.
+            connection.execute("UPDATE jobs SET status='failed' WHERE id='job_other_account'")
         assert bridge.state.video_assign_account_for("job_probe") == "account_2"
 
     with application.db() as connection:
@@ -395,6 +397,15 @@ def test_takeover_and_resume_affect_only_bound_task(tmp_path, monkeypatch):
             ).fetchone()
         assert other["operator_takeover"] == 0
 
+        blocked = client.post("/api/v1/videos/generations/job_0/resume-takeover")
+        assert blocked.status_code == 409
+        with application.db() as connection:
+            assert connection.execute(
+                "SELECT operator_takeover FROM video_web_jobs WHERE job_id='job_0'"
+            ).fetchone()[0] == 1
+            connection.execute("UPDATE jobs SET status='failed' WHERE id='job_1'")
+        # A completed task may still have an open page; release that binding too.
+        bridge.state.video_prepared_pages.pop('job_1')
         resumed = client.post("/api/v1/videos/generations/job_0/resume-takeover")
         assert resumed.status_code == 200, resumed.text
         assert resumed.json()["status"] == "generating"
@@ -418,6 +429,7 @@ def test_resume_takeover_always_waits_for_original_result(
     token = asyncio.run(bridge.state.video_bind_task_page("job_0", page))
     with application.db() as connection:
         connection.execute("UPDATE jobs SET status='needs_review' WHERE id='job_0'")
+        connection.execute("UPDATE jobs SET status='failed' WHERE id='job_1'")
         connection.execute(
             "UPDATE video_web_jobs SET operator_takeover=1,takeover_status=? "
             "WHERE job_id='job_0'",

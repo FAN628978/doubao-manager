@@ -67,6 +67,7 @@ def ensure_schema(db) -> None:
                 bypass_processing_limit INTEGER DEFAULT 0,
                 extension_binding_token TEXT DEFAULT '',
                 operator_takeover INTEGER DEFAULT 0,
+                manual_confirmation_pending INTEGER DEFAULT 0,
                 takeover_status TEXT DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS video_web_events (
@@ -170,6 +171,7 @@ def ensure_schema(db) -> None:
             # Opaque identity injected into the exact task tab for the Chrome extension.
             ("extension_binding_token", "TEXT DEFAULT ''"),
             ("operator_takeover", "INTEGER DEFAULT 0"),
+            ("manual_confirmation_pending", "INTEGER DEFAULT 0"),
             ("takeover_status", "TEXT DEFAULT ''"),
         )
         for name, ddl in migrations:

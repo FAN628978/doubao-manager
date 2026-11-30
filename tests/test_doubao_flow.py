@@ -283,28 +283,48 @@ def test_result_is_downloaded_from_detail_panel_clean_source(monkeypatch, tmp_pa
     assert 'downloading' in statuses
 
 
-def test_result_card_without_playable_url_needs_review(monkeypatch, tmp_path):
+@pytest.mark.parametrize('opens_on_retry', [True, False])
+def test_result_card_without_playable_url_is_retried(monkeypatch, tmp_path, opens_on_retry):
     seen = prepare(monkeypatch, 'card_no_player')
+    monkeypatch.setenv('DOUBAO_DETAIL_TIMEOUT', '3')
     target = tmp_path / 'result.mp4'
     statuses = []
+    retry_waits = []
+    wait_for_timeout = Page.wait_for_timeout
+
+    async def advance_retry_wait(self, timeout):
+        if timeout != 30_000:
+            return await wait_for_timeout(self, timeout)
+        retry_waits.append(timeout)
+        if opens_on_retry:
+            await self.evaluate("document.querySelector('.block-video-x').onclick = openDetail")
+
+    monkeypatch.setattr(Page, 'wait_for_timeout', advance_retry_wait)
 
     async def run():
         async with async_playwright() as pw:
             browser = await launch_chromium(pw)
             ctx = await browser.new_context()
             try:
+                if opens_on_retry:
+                    return await drive(ctx, REQUEST, target, statuses)
                 with pytest.raises(ReviewNeeded) as err:
                     await drive(ctx, REQUEST, target, statuses)
+                return err.value
             finally:
                 await browser.close()
-            return err.value
-    error = asyncio.run(run())
+    result = asyncio.run(run())
 
-    # A card without any downloadable media must never be reported as a completed job.
-    assert error.code == 'RESULT_URL_NOT_FOUND'
-    assert not target.exists()
+    assert retry_waits == [30_000]
     assert seen == []
-    assert 'downloading' not in statuses
+    if opens_on_retry:
+        assert result['video_url'] == CLEAN_URL
+        assert target.is_file() and target.stat().st_size == 4096
+        assert statuses.count('downloading') == 1
+    else:
+        assert result.code == 'RESULT_URL_NOT_FOUND'
+        assert not target.exists()
+        assert 'downloading' not in statuses
 
 
 def test_persisted_url_waits_past_generic_and_local_routes(monkeypatch):
