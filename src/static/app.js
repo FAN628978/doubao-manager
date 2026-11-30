@@ -9,6 +9,7 @@
   state.settingAutoDispatch=false;
   state.settingScheduledDispatch=false;
   state.settingAutoExecution=false;
+  state.videoSubmitEntry='home';
   state.videoModel='Seedance 2.0 Fast';
   state.autoSwitchOnException=false;
   state.settingAutoSwitchOnException=false;
@@ -166,7 +167,33 @@
   function closeModal(id){$(id).classList.remove('show');}
   document.querySelectorAll('.modal-backdrop').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){if(el.id==='confirmationPresetsModal')closeConfirmationPresets();else el.classList.remove('show')}}));
   let refreshing=null;
-  async function loadState(){const [accounts,jobs,stats,settings,acceptanceSettings,timerSettings,scheduledDispatchSettings,modelSettings,limitSettings,autoSwitchSettings]=await Promise.all([api('/api/accounts'),api('/api/jobs'),api('/api/stats'),api('/api/settings/video-submit-mode'),api('/api/settings/task-acceptance'),api('/api/settings/next-task-timer'),api('/api/settings/scheduled-dispatch'),api('/api/settings/video-models'),api('/api/settings/processing-limit'),api('/api/settings/auto-switch-on-exception')]);state.accounts=accounts;state.jobs=jobs;state.stats=stats;state.submitMode=settings.submit_mode||'manual';state.acceptingTasks=acceptanceSettings.accepting_tasks!==false;state.globalTimerDeadline=timerSettings.deadline_ms;state.autoDispatchEnabled=timerSettings.enabled;state.autoDispatchIntervalSeconds=timerSettings.interval_seconds;state.scheduledDispatchEnabled=Boolean(scheduledDispatchSettings.scheduled_dispatch_enabled);state.scheduledDispatchTime=scheduledDispatchSettings.scheduled_dispatch_time||'02:00';state.scheduledDispatchLastDate=scheduledDispatchSettings.scheduled_dispatch_last_date||'';state.videoModel=modelSettings.model||'Seedance 2.0 Fast';state.processingLimit=Number(limitSettings.processing_limit)||0;state.autoSwitchOnException=Boolean(autoSwitchSettings.auto_switch_on_exception);const existing=new Set(jobs.map(j=>j.id));state.selectedJobIds=new Set([...state.selectedJobIds].filter(id=>existing.has(id)));}
+  async function loadState(){
+    const [accounts,jobs,stats,settings,acceptanceSettings,timerSettings,scheduledDispatchSettings,
+      modelSettings,limitSettings,autoSwitchSettings,entrySettings]=await Promise.all([
+      api('/api/accounts'),api('/api/jobs'),api('/api/stats'),
+      api('/api/settings/video-submit-mode'),api('/api/settings/task-acceptance'),
+      api('/api/settings/next-task-timer'),api('/api/settings/scheduled-dispatch'),
+      api('/api/settings/video-models'),api('/api/settings/processing-limit'),
+      api('/api/settings/auto-switch-on-exception'),api('/api/settings/video-submit-entry')
+    ]);
+    state.accounts=accounts;
+    state.jobs=jobs;
+    state.stats=stats;
+    state.submitMode=settings.submit_mode||'manual';
+    state.acceptingTasks=acceptanceSettings.accepting_tasks!==false;
+    state.globalTimerDeadline=timerSettings.deadline_ms;
+    state.autoDispatchEnabled=timerSettings.enabled;
+    state.autoDispatchIntervalSeconds=timerSettings.interval_seconds;
+    state.scheduledDispatchEnabled=Boolean(scheduledDispatchSettings.scheduled_dispatch_enabled);
+    state.scheduledDispatchTime=scheduledDispatchSettings.scheduled_dispatch_time||'02:00';
+    state.scheduledDispatchLastDate=scheduledDispatchSettings.scheduled_dispatch_last_date||'';
+    state.videoSubmitEntry=entrySettings.submit_entry;
+    state.videoModel=modelSettings.model||'Seedance 2.0 Fast';
+    state.processingLimit=Number(limitSettings.processing_limit)||0;
+    state.autoSwitchOnException=Boolean(autoSwitchSettings.auto_switch_on_exception);
+    const existing=new Set(jobs.map(j=>j.id));
+    state.selectedJobIds=new Set([...state.selectedJobIds].filter(id=>existing.has(id)));
+  }
   // 定时刷新与手动刷新共用一次请求：上一次没结束就复用它，避免定时器把请求越堆越多。
   // 静默刷新失败时不再完全吞掉：页面顶部给出提示，恢复后自动消失，避免界面停在旧数据上。
   function setRefreshStatus(failed,message){
@@ -209,7 +236,25 @@
   function renderScheduledDispatchSetting(){const toggle=$('scheduledDispatchSettingToggle'),status=$('scheduledDispatchSettingState'),time=$('scheduledDispatchTimeSetting');if(!toggle||!status)return;toggle.checked=state.settingScheduledDispatch;status.textContent=state.settingScheduledDispatch?`已开启 · 每天 ${time?.value||state.scheduledDispatchTime} 批量放行`:'已关闭 · 可先设置时间，开启后生效';updateScheduledDispatchCountdown()}
   function setScheduledDispatchSetting(active){state.settingScheduledDispatch=Boolean(active);renderScheduledDispatchSetting()}
   function setAutoExecutionSetting(active){state.settingAutoExecution=Boolean(active);renderAutomationSettingToggles()}
-  function openSubmitModeSettings(){state.timerAtOpen={enabled:state.autoDispatchEnabled,interval_seconds:state.autoDispatchIntervalSeconds};state.settingAcceptingTasks=state.acceptingTasks;state.settingAutoDispatch=state.autoDispatchEnabled;state.settingScheduledDispatch=state.scheduledDispatchEnabled;state.settingAutoExecution=state.submitMode==='auto';state.settingAutoSwitchOnException=state.autoSwitchOnException;$('videoModelSetting').value=state.videoModel;$('processingLimitSetting').value=String(state.processingLimit);$('autoDispatchIntervalSetting').value=String(state.autoDispatchIntervalSeconds);$('scheduledDispatchTimeSetting').value=state.scheduledDispatchTime;renderAutomationSettingToggles();renderScheduledDispatchSetting();renderAutoSwitchOnExceptionSettingToggle();openModal('submitModeModal');renderGlobalCountdown();syncGlobalTimerForm()}
+  function openSubmitModeSettings(){
+    state.timerAtOpen={enabled:state.autoDispatchEnabled,interval_seconds:state.autoDispatchIntervalSeconds};
+    state.settingAcceptingTasks=state.acceptingTasks;
+    state.settingAutoDispatch=state.autoDispatchEnabled;
+    state.settingScheduledDispatch=state.scheduledDispatchEnabled;
+    state.settingAutoExecution=state.submitMode==='auto';
+    state.settingAutoSwitchOnException=state.autoSwitchOnException;
+    $('videoSubmitEntrySetting').value=state.videoSubmitEntry;
+    $('videoModelSetting').value=state.videoModel;
+    $('processingLimitSetting').value=String(state.processingLimit);
+    $('autoDispatchIntervalSetting').value=String(state.autoDispatchIntervalSeconds);
+    $('scheduledDispatchTimeSetting').value=state.scheduledDispatchTime;
+    renderAutomationSettingToggles();
+    renderScheduledDispatchSetting();
+    renderAutoSwitchOnExceptionSettingToggle();
+    openModal('submitModeModal');
+    renderGlobalCountdown();
+    syncGlobalTimerForm();
+  }
   function renderGlobalCountdown() {
     if (!$('submitModeModal').classList.contains('show')) return;
     const remaining = Math.max(0, Math.ceil((state.globalTimerDeadline - Date.now()) / 1000));
@@ -264,7 +309,50 @@
     }
   }
   $('scheduledDispatchTimeSetting').addEventListener('input',renderScheduledDispatchSetting);
-  $('submitModeForm').addEventListener('submit',async e=>{e.preventDefault();const acceptingTasks=Boolean(state.settingAcceptingTasks),autoDispatch=Boolean(state.settingAutoDispatch),dispatchInterval=Number($('autoDispatchIntervalSetting').value),scheduledDispatch=Boolean(state.settingScheduledDispatch),scheduledDispatchTime=$('scheduledDispatchTimeSetting').value||'02:00',mode=state.settingAutoExecution?'auto':'manual',videoModel=$('videoModelSetting').value,limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0)),autoSwitchOnException=Boolean(state.settingAutoSwitchOnException);try{const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,limitResult,autoSwitchResult]=await Promise.all([api('/api/settings/task-acceptance',{method:'PUT',body:JSON.stringify({accepting_tasks:acceptingTasks})}),saveGlobalTimer(autoDispatch,dispatchInterval),api('/api/settings/scheduled-dispatch',{method:'PUT',body:JSON.stringify({scheduled_dispatch_enabled:scheduledDispatch,scheduled_dispatch_time:scheduledDispatchTime})}),api('/api/settings/video-submit-mode',{method:'PUT',body:JSON.stringify({submit_mode:mode})}),api('/api/settings/video-models',{method:'PUT',body:JSON.stringify({model:videoModel})}),api('/api/settings/processing-limit',{method:'PUT',body:JSON.stringify({processing_limit:limit})}),api('/api/settings/auto-switch-on-exception',{method:'PUT',body:JSON.stringify({auto_switch_on_exception:autoSwitchOnException})})]);state.acceptingTasks=acceptanceResult.accepting_tasks!==false;state.globalTimerDeadline=timerResult.deadline_ms;state.autoDispatchEnabled=timerResult.enabled;state.autoDispatchIntervalSeconds=timerResult.interval_seconds;state.scheduledDispatchEnabled=Boolean(scheduledDispatchResult.scheduled_dispatch_enabled);state.scheduledDispatchTime=scheduledDispatchResult.scheduled_dispatch_time;state.scheduledDispatchLastDate=scheduledDispatchResult.scheduled_dispatch_last_date||'';state.submitMode=modeResult.submit_mode;state.videoModel=modelResult.model;state.processingLimit=limitResult.processing_limit;state.autoSwitchOnException=Boolean(autoSwitchResult.auto_switch_on_exception);closeModal('submitModeModal');toast(`设置已保存：${state.acceptingTasks?'接受任务':'停止接收'}；全局定时${state.autoDispatchEnabled?'已开启':'已关闭'}（${state.autoDispatchIntervalSeconds} 秒），每日定时调度${state.scheduledDispatchEnabled?` ${state.scheduledDispatchTime}`:'已关闭'}，自动执行${state.submitMode==='auto'?'已开启':'已关闭'}，异常自动换号${state.autoSwitchOnException?'已开启':'已关闭'}`)}catch(err){toast(err.message,true)}});
+  $('submitModeForm').addEventListener('submit',async e=>{
+    e.preventDefault();
+    const acceptingTasks=Boolean(state.settingAcceptingTasks);
+    const autoDispatch=Boolean(state.settingAutoDispatch);
+    const dispatchInterval=Number($('autoDispatchIntervalSetting').value);
+    const scheduledDispatch=Boolean(state.settingScheduledDispatch);
+    const scheduledDispatchTime=$('scheduledDispatchTimeSetting').value||'02:00';
+    const mode=state.settingAutoExecution?'auto':'manual';
+    const videoSubmitEntry=$('videoSubmitEntrySetting').value;
+    const videoModel=$('videoModelSetting').value;
+    const limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0));
+    const autoSwitchOnException=Boolean(state.settingAutoSwitchOnException);
+    try{
+      const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,
+        limitResult,autoSwitchResult,entryResult]=await Promise.all([
+        api('/api/settings/task-acceptance',{method:'PUT',body:JSON.stringify({accepting_tasks:acceptingTasks})}),
+        saveGlobalTimer(autoDispatch,dispatchInterval),
+        api('/api/settings/scheduled-dispatch',{method:'PUT',body:JSON.stringify({
+          scheduled_dispatch_enabled:scheduledDispatch,scheduled_dispatch_time:scheduledDispatchTime
+        })}),
+        api('/api/settings/video-submit-mode',{method:'PUT',body:JSON.stringify({submit_mode:mode})}),
+        api('/api/settings/video-models',{method:'PUT',body:JSON.stringify({model:videoModel})}),
+        api('/api/settings/processing-limit',{method:'PUT',body:JSON.stringify({processing_limit:limit})}),
+        api('/api/settings/auto-switch-on-exception',{method:'PUT',body:JSON.stringify({auto_switch_on_exception:autoSwitchOnException})}),
+        api('/api/settings/video-submit-entry',{method:'PUT',body:JSON.stringify({submit_entry:videoSubmitEntry})})
+      ]);
+      state.acceptingTasks=acceptanceResult.accepting_tasks!==false;
+      state.globalTimerDeadline=timerResult.deadline_ms;
+      state.autoDispatchEnabled=timerResult.enabled;
+      state.autoDispatchIntervalSeconds=timerResult.interval_seconds;
+      state.scheduledDispatchEnabled=Boolean(scheduledDispatchResult.scheduled_dispatch_enabled);
+      state.scheduledDispatchTime=scheduledDispatchResult.scheduled_dispatch_time;
+      state.scheduledDispatchLastDate=scheduledDispatchResult.scheduled_dispatch_last_date||'';
+      state.submitMode=modeResult.submit_mode;
+      state.videoSubmitEntry=entryResult.submit_entry;
+      state.videoModel=modelResult.model;
+      state.processingLimit=limitResult.processing_limit;
+      state.autoSwitchOnException=Boolean(autoSwitchResult.auto_switch_on_exception);
+      closeModal('submitModeModal');
+      toast(`设置已保存：${state.acceptingTasks?'接受任务':'停止接收'}；全局定时${state.autoDispatchEnabled?'已开启':'已关闭'}（${state.autoDispatchIntervalSeconds} 秒），每日定时调度${state.scheduledDispatchEnabled?` ${state.scheduledDispatchTime}`:'已关闭'}，自动执行${state.submitMode==='auto'?'已开启':'已关闭'}，异常自动换号${state.autoSwitchOnException?'已开启':'已关闭'}`);
+    }catch(err){
+      toast(err.message,true);
+    }
+  });
   function renderCurrent(options={}){renderOverview();renderAccounts();renderJobs(options);}
   function jobAccountOrder(accountId){const account=state.accounts.find(item=>item.id===accountId);return account&&Number(account.sequence)?String(Number(account.sequence)).padStart(2,'0'):'—';}
   function renderOverview(){const jobs=state.jobs.slice(0,5);$('overviewJobs').innerHTML=jobs.length?`<div class="mini-list">${jobs.map(j=>{const label=[j.project_id,j.episode_id,j.shot_id].filter(Boolean).join(' / ')||j.id;return `<div class="mini-row"><div class="avatar">${esc(jobAccountOrder(j.account_id))}</div><div class="mini-info"><strong>${esc(label)}</strong><span>${esc((j.prompt||'').slice(0,65))}${(j.prompt||'').length>65?'…':''}</span></div>${statusPill(j.status)}</div>`}).join('')}</div>`:`<div class="empty"><div class="empty-icon">▤</div>还没有任务。创建一个分镜任务开始使用。</div>`;}

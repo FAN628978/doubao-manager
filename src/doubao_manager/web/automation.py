@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from PIL import Image, UnidentifiedImageError
 from playwright.async_api import APIRequestContext, Download, Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from .config import (
     ACTIVE,
@@ -23,6 +24,9 @@ from .config import (
     CONFIRM_ANSWER,
     CONFIRM_ASK,
     CONFIRM_LABELS,
+    CREATION_VIDEO_SETTINGS,
+    CREATION_VIDEO_TAB,
+    DEFAULT_VIDEO_SUBMIT_ENTRY,
     DETAIL_PANEL,
     DETAIL_SAVE,
     EDITOR_SELECTORS,
@@ -41,10 +45,10 @@ from .config import (
     SUBMIT_SELECTORS,
     TRUSTED_CDNS,
     VIDEO_CARD,
-    VIDEO_PAGE,
+    VIDEO_SUBMIT_PAGES,
     WORK_HOME_TEXT,
 )
-from .models import ReviewNeeded, VideoRequest
+from .models import ReviewNeeded, VideoRequest, VideoSubmitEntry
 from .utils import (
     adaptive_poll,
     automatic_step_delay,
@@ -65,13 +69,13 @@ def is_safe_media(u: str) -> bool:
             host in ("127.0.0.1", "localhost") and p.port is not None)
 
 
-def target_page_url():
+def target_page_url(submit_entry: VideoSubmitEntry = DEFAULT_VIDEO_SUBMIT_ENTRY):
     if os.getenv("DOUBAO_TEST_MODE") == "1":
         test = os.getenv("DOUBAO_TEST_PAGE", "")
         p = urlparse(test)
         if p.scheme == "http" and p.hostname in ("localhost", "127.0.0.1") and p.port:
             return test
-    return VIDEO_PAGE
+    return VIDEO_SUBMIT_PAGES[submit_entry]
 
 
 async def first_visible(page, selectors):
@@ -233,7 +237,7 @@ async def ensure_chat_mode(page):
 
 async def combined_video_settings(page):
     """Find the current composer control such as "自动 · 10s"."""
-    stable = await first_visible(page, [SETTINGS_PANEL])
+    stable = await first_visible(page, [CREATION_VIDEO_SETTINGS, SETTINGS_PANEL])
     if stable is not None:
         return stable
     controls = page.locator('button,[role="button"]')
@@ -257,6 +261,30 @@ async def combined_video_settings(page):
         except Exception:
             continue
     return None
+
+
+async def enter_creation_video_mode(page):
+    """Select the video tab and wait for its settings to become available."""
+    selected = page.locator(f'{CREATION_VIDEO_TAB}[aria-selected="true"]:visible').first
+    unselected = page.locator(f'{CREATION_VIDEO_TAB}:not([aria-selected="true"]):visible').first
+    settings = page.locator(f"{CREATION_VIDEO_SETTINGS}:visible").first
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 30
+    next_click = loop.time()
+    while (now := loop.time()) < deadline:
+        if await selected.is_visible():
+            if await settings.is_visible():
+                return
+        elif now >= next_click and await unselected.is_visible():
+            # The tab may be visible before the page can handle its clicks.
+            next_click = now + 2
+            click_timeout = max(1, min(1000, int((deadline - loop.time()) * 1000)))
+            try:
+                await unselected.click(timeout=click_timeout)
+            except PlaywrightTimeoutError:
+                await dismiss_blocking_dialogs(page)
+        await page.wait_for_timeout(250)
+    raise ReviewNeeded("SETTING_NOT_FOUND", "豆包「AI 创作」的视频编辑器未就绪；未提交任务")
 
 
 async def enter_video_mode(page):
@@ -1059,11 +1087,10 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
 
 
 async def persisted_url(page, starting):
-    """Wait for Doubao to replace /chat/ or the throwaway /chat/local_<id> route.
+    """Wait for Doubao to replace an entry page or temporary route with a session URL.
 
-    A new conversation opens as /chat/ or /chat/local_<timestamp> and is rewritten to
-    the real conversation id shortly after the first message. Only the real id can be
-    reopened later, which is what recovery and manual review depend on.
+    The conversation URL is assigned shortly after the first message. Recovery
+    and manual review can reopen the session once that URL is known.
     """
     url = starting or ""
     for _ in range(20):
@@ -1084,9 +1111,10 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
     # configuration, submission, generation and any later manual review.
     if on_review_page is not None:
         await on_review_page(page)
-    await on_status("opening", "打开豆包视频页")
+    creation_entry = req._submit_entry == "ai_creation"
+    await on_status("opening", "打开豆包「AI 创作」" if creation_entry else "打开豆包视频页")
     try:
-        await page.goto(target_page_url(), wait_until="domcontentloaded", timeout=60000)
+        await page.goto(target_page_url(req._submit_entry), wait_until="domcontentloaded", timeout=60000)
         await set_job_page_title(
             page,
             concise_job_title(
@@ -1098,9 +1126,10 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         )
         # The composer is wired up after the document exists. Clicking the video skill
         # before then does nothing at all, so wait for it instead of a blind sleep.
+        ready_selector = (CREATION_VIDEO_TAB if creation_entry else
+                          '[data-testid="chat_input"], [data-testid="chat_input_input"]')
         try:
-            await page.wait_for_selector('[data-testid="chat_input"], [data-testid="chat_input_input"]',
-                                         state="visible", timeout=20000)
+            await page.wait_for_selector(ready_selector, state="visible", timeout=20000)
         except Exception:
             pass
         await page.wait_for_timeout(1200)
@@ -1113,8 +1142,11 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
             raise ReviewNeeded("ACCOUNT_LIMIT", "账号额度不足；未提交任务，不自动换号")
         if await dismiss_blocking_dialogs(page):
             baseline = await read_state(page)
-        # 「工作」首页也保留 chat_input，必须显式切回「对话」再配置视频。
-        await ensure_chat_mode(page)
+        if creation_entry:
+            await enter_creation_video_mode(page)
+        else:
+            # 「工作」首页也保留 chat_input，必须显式切回「对话」再配置视频。
+            await ensure_chat_mode(page)
         await on_status("configuring", "设置视频模式、比例、时长，并核对实际控件")
         await set_ui_option(page, "mode", req.mode)
         await set_ui_option(page, "ratio", req.ratio)

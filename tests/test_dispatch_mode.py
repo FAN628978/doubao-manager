@@ -42,6 +42,7 @@ def bridge(tmp_path, monkeypatch):
 
     started = []
     execution_accounts = []
+    execution_entries = []
     closed_accounts = []
     failure_pages = []
     failures = {"remaining": 0}
@@ -61,6 +62,7 @@ def bridge(tmp_path, monkeypatch):
                            close_on_success=False, on_review_page=None):
         started.append(req.submit_mode)
         execution_accounts.append(req.account_id)
+        execution_entries.append(req._submit_entry)
         if failures["remaining"]:
             failures["remaining"] -= 1
             page = Page()
@@ -107,6 +109,7 @@ def bridge(tmp_path, monkeypatch):
         "session": session,
         "started": started,
         "execution_accounts": execution_accounts,
+        "execution_entries": execution_entries,
         "closed_accounts": closed_accounts,
         "failure_pages": failure_pages,
         "failures": failures,
@@ -563,6 +566,37 @@ def test_setting_default_is_manual_and_persists(bridge):
     assert client.get("/api/settings/video-submit-mode").json()["submit_mode"] == "auto"
     assert client.get("/api/settings/auto-dispatch").json()["auto_dispatch_enabled"] is True
     assert client.get("/api/settings/next-task-timer").json()["enabled"] is True
+
+
+@pytest.mark.parametrize("mode", ["manual", "auto"])
+def test_queued_jobs_use_the_saved_submit_entry_when_they_start(bridge, mode):
+    settings_url = "/api/settings/video-submit-entry"
+    with bridge["client"] as client:
+        assert client.get(settings_url).json() == {"submit_entry": "home"}
+        _set_mode(client, mode)
+        created = client.post("/api/v1/videos/generations", json={
+            "prompt": "切换提交入口前建单",
+        })
+        assert created.status_code == 202, created.text
+        job_id = created.json()["id"]
+        saved = client.put(settings_url, json={"submit_entry": "ai_creation"})
+        assert saved.status_code == 200, saved.text
+        assert saved.json() == {"submit_entry": "ai_creation"}
+        assert client.put(settings_url, json={"submit_entry": "unknown"}).status_code == 422
+
+    bridge["completion"]["enabled"] = True
+    with bridge["session"]() as client:
+        assert client.get(settings_url).json() == saved.json()
+        dispatched = client.post(f"/api/v1/videos/generations/{job_id}/dispatch")
+        assert dispatched.status_code == 200, dispatched.text
+        state = _wait_status(client, job_id, {"downloaded"})
+        assert state["status"] == "downloaded", state
+        assert bridge["started"] == [mode]
+        assert bridge["execution_entries"] == ["ai_creation"]
+
+        saved = client.put(settings_url, json={"submit_entry": "home"})
+        assert saved.status_code == 200, saved.text
+        assert client.get(settings_url).json() == {"submit_entry": "home"}
 
 
 def test_auto_dispatch_interval_defaults_and_persists(bridge):

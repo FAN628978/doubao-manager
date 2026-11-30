@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import os
-import re
 
-from .config import CONFIRM_ANSWER
+from .config import CHAT_PAGE_URL, CONFIRM_ANSWER
 from .utils import ts
 
 
@@ -191,7 +190,7 @@ def ensure_schema(db) -> None:
         ).fetchall()
         for row in legacy_sessions:
             url = (row["session_url"] or row["web_page_url"] or "").strip()
-            match = re.search(r"/chat/([0-9A-Za-z_-]+)(?:[/?#]|$)", url)
+            match = CHAT_PAGE_URL.search(url)
             if not match:
                 continue
             session_url = row["session_url"] or row["web_page_url"]

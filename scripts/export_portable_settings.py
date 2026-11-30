@@ -19,6 +19,7 @@ SETTING_KEYS = (
     "scheduled_dispatch_time",
     "video_execution_service_enabled",
     "video_model",
+    "video_submit_entry",
     "video_submit_mode",
 )
 

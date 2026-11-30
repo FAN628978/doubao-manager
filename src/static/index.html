@@ -124,8 +124,16 @@
     </section>
 
     <section class="settings-section">
-      <div class="settings-section-head"><div><span class="settings-index">02</span><strong>模型策略</strong></div><p>最终模型只读取本机设置，忽略任务请求参数</p></div>
+      <div class="settings-section-head"><div><span class="settings-index">02</span><strong>提交入口与模型</strong></div></div>
       <div class="task-setting-grid">
+        <div class="setting-card">
+          <div class="setting-card-title"><label for="videoSubmitEntrySetting">视频提交入口</label></div>
+          <select class="setting-select" id="videoSubmitEntrySetting" aria-describedby="videoSubmitEntryHint">
+            <option value="home">豆包首页</option>
+            <option value="ai_creation">AI 创作 · 视频</option>
+          </select>
+          <small id="videoSubmitEntryHint">下次打开提交页面时生效，适用于自动提交和人工发送。</small>
+        </div>
         <div class="setting-card"><div class="setting-card-title"><label for="videoModelSetting">视频模型</label></div><select class="setting-select" id="videoModelSetting"><option>Seedance 2.0 Fast</option></select><small>所有账号统一使用此模型，不采用调用方传入值。</small></div>
       </div>
     </section>

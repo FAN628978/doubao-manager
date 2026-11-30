@@ -94,6 +94,8 @@ class Server:
         self.task_acceptance_updates = []
         self.submit_mode = "auto"
         self.submit_mode_updates = []
+        self.video_submit_entry = "home"
+        self.video_submit_entry_updates = []
         self.video_model = "Seedance 2.0 Fast"
         self.video_model_updates = []
         self.ignore_quota_check = False
@@ -158,6 +160,13 @@ class Server:
                 self.submit_mode_updates.append(self.submit_mode)
             await route.fulfill(status=200, content_type="application/json",
                                 body=_json({"submit_mode": self.submit_mode}))
+        elif url.endswith("/api/settings/video-submit-entry"):
+            if route.request.method == "PUT":
+                body = json.loads(route.request.post_data)
+                self.video_submit_entry = body["submit_entry"]
+                self.video_submit_entry_updates.append(self.video_submit_entry)
+            await route.fulfill(status=200, content_type="application/json",
+                                body=_json({"submit_entry": self.video_submit_entry}))
         elif url.endswith("/api/settings/next-task-timer"):
             if route.request.method == "PATCH":
                 patch = json.loads(route.request.post_data)
@@ -1185,6 +1194,7 @@ def test_automation_switches_are_saved_independently():
                     "Seedance 2.0 Fast"
                 ]
                 assert await page.input_value("#videoModelSetting") == "Seedance 2.0 Fast"
+                assert await page.input_value("#videoSubmitEntrySetting") == "home"
                 assert await page.locator("#submitModeModal").get_by_text("会员", exact=False).count() == 0
 
                 await page.click("#autoDispatchSettingToggle")
@@ -1214,6 +1224,7 @@ def test_automation_switches_are_saved_independently():
                 """)
                 assert next_day_countdown == "距离下次执行还有 23:15:00"
                 await page.select_option("#videoModelSetting", "Seedance 2.0 Fast")
+                await page.select_option("#videoSubmitEntrySetting", "ai_creation")
                 assert not await page.is_checked("#autoDispatchSettingToggle")
                 assert await page.is_checked("#autoExecutionSettingToggle")
                 assert await page.inner_text("#dispatchFlowState") == "等待手动放行"
@@ -1226,6 +1237,7 @@ def test_automation_switches_are_saved_independently():
                 assert server.auto_dispatch_interval_updates == [12]
                 assert server.scheduled_dispatch_updates == [(True, "03:15")]
                 assert server.submit_mode_updates == ["auto"]
+                assert server.video_submit_entry_updates == ["ai_creation"]
                 assert server.video_model_updates == [
                     "Seedance 2.0 Fast"
                 ]
@@ -1242,6 +1254,10 @@ def test_automation_switches_are_saved_independently():
                     "() => state.scheduledDispatchTime"
                 ) == "03:15"
                 assert await page.evaluate("() => state.submitMode") == "auto"
+                await page.reload()
+                await page.wait_for_function("() => state.videoSubmitEntry === 'ai_creation'")
+                await page.evaluate("() => openSubmitModeSettings()")
+                assert await page.input_value("#videoSubmitEntrySetting") == "ai_creation"
             finally:
                 await browser.close()
 

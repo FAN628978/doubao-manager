@@ -34,11 +34,13 @@ from .config import (
     MAX_IMAGE,
     MAX_VIDEO,
     DEFAULT_VIDEO_MODEL,
+    DEFAULT_VIDEO_SUBMIT_ENTRY,
     MODES,
     REAL_CHAT_URL,
     TERMINAL,
     USER_CANCELED,
     VIDEO_MODELS,
+    VIDEO_SUBMIT_PAGES,
 )
 from .models import (
     AutoDispatchIntervalSetting,
@@ -56,6 +58,8 @@ from .models import (
     TaskAcceptanceSetting,
     VideoModelSetting,
     VideoRequest,
+    VideoSubmitEntry,
+    VideoSubmitEntrySetting,
 )
 from .quota import (
     account_value,
@@ -76,7 +80,7 @@ logger = logging.getLogger(__name__)
 def session_binding(url: str) -> tuple[str, str]:
     """Return the persisted session URL and id for a recognizable Doubao chat URL."""
     value = (url or "").strip()
-    match = re.search(r"/chat/([0-9A-Za-z_-]+)(?:[/?#]|$)", value)
+    match = CHAT_PAGE_URL.search(value)
     return value, match.group(1) if match else ""
 
 
@@ -561,6 +565,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         value = (row["value"] if row else "manual").strip().lower()
         return value if value in ("auto", "manual") else "manual"
 
+    def local_video_submit_entry() -> VideoSubmitEntry:
+        with db() as c:
+            row = c.execute(
+                "SELECT value FROM local_settings WHERE key='video_submit_entry'"
+            ).fetchone()
+        if row and row["value"] in VIDEO_SUBMIT_PAGES:
+            return row["value"]
+        return DEFAULT_VIDEO_SUBMIT_ENTRY
+
     def queue_retry_interval_seconds() -> int:
         try:
             return max(1, int(float(os.getenv("DOUBAO_QUEUE_TICK_SECONDS", "5"))))
@@ -681,6 +694,22 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (payload.submit_mode,),
             )
         return {"submit_mode": payload.submit_mode}
+
+    @app.get("/api/settings/video-submit-entry", tags=["Local Settings"])
+    async def get_video_submit_entry():
+        ensure_schema()
+        return {"submit_entry": local_video_submit_entry()}
+
+    @app.put("/api/settings/video-submit-entry", tags=["Local Settings"])
+    async def update_video_submit_entry(payload: VideoSubmitEntrySetting):
+        ensure_schema()
+        with db() as c:
+            c.execute(
+                "INSERT INTO local_settings(key,value) VALUES('video_submit_entry',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (payload.submit_entry,),
+            )
+        return {"submit_entry": payload.submit_entry}
 
     @app.get("/api/settings/auto-dispatch", tags=["Local Settings"])
     async def get_auto_dispatch_setting():
@@ -1400,6 +1429,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 async def task_page(page):
                     await bind_task_page(jobid, page)
 
+                req._submit_entry = local_video_submit_entry()
                 result = await perform(
                     ctx, req, assets, target, status, page_url, binding,
                     on_manual_ready=manual_ready,

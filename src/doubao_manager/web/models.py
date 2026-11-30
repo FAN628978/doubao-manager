@@ -2,9 +2,17 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
+
+from .config import DEFAULT_VIDEO_SUBMIT_ENTRY
+
+VideoSubmitEntry = Literal["home", "ai_creation"]
+
 
 class VideoRequest(BaseModel):
+    # 本机执行时选择的网页入口，与外部请求及其幂等指纹无关。
+    _submit_entry: VideoSubmitEntry = PrivateAttr(default=DEFAULT_VIDEO_SUBMIT_ENTRY)
+
     # 外部 H3 任务可指定稳定 ID（例如 H3 8758 对应 job_8758）。
     job_id: Optional[str] = Field(default=None, pattern=r"^job_[1-9]\d*$", max_length=64)
     # 留空 = 进入“待处理”后不绑定账号；任务进入“正在处理”前才分配账号。
@@ -61,6 +69,10 @@ class ConfirmationPresetInput(BaseModel):
 
 class SubmitModeSetting(BaseModel):
     submit_mode: Literal["auto", "manual"]
+
+
+class VideoSubmitEntrySetting(BaseModel):
+    submit_entry: VideoSubmitEntry
 
 
 class AutoDispatchSetting(BaseModel):

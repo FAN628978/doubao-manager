@@ -4,6 +4,12 @@ import os
 import re
 
 VIDEO_PAGE = "https://www.doubao.com/"
+CREATION_VIDEO_PAGE = "https://www.doubao.com/chat/create-image"
+DEFAULT_VIDEO_SUBMIT_ENTRY = "home"
+VIDEO_SUBMIT_PAGES = {
+    DEFAULT_VIDEO_SUBMIT_ENTRY: VIDEO_PAGE,
+    "ai_creation": CREATION_VIDEO_PAGE,
+}
 TRUSTED_CDNS = ("douyinvod.com", "doubao.com", "byteimg.com", "volces.com", "volccdn.com", "bytecdn.cn")
 ACTIVE = ("opening", "configuring", "uploading", "submitting", "generating", "confirming", "downloading")
 # 人工发送模式：页面已经填好提示词和素材，但发送按钮由操作者在豆包网页亲自点击。
@@ -22,6 +28,8 @@ USER_CANCELED = "USER_CANCELED"
 ASSISTANT_MESSAGE = '[data-testid="receive_message"], [data-testid="message_content"]'
 VIDEO_CARD = '[class*="block-video"], [data-testid="video-result-card"]'
 SETTINGS_PANEL = '[data-input-engine-actionbar-render-entry-key="video-generation-params-panel"]'
+CREATION_VIDEO_TAB = '[data-testid="creation-skill-switch-tab-video"]'
+CREATION_VIDEO_SETTINGS = '[data-input-engine-actionbar-render-entry-key="creation-video-generation-params-panel"]'
 SETTINGS_TEXT = re.compile(r"(?:自动|16:9|9:16|1:1).*?\d+\s*(?:s|秒)", re.I)
 HOME_MODE_SWITCH = '[data-testid="conversation-mode-switch"]'
 WORK_HOME_TEXT = re.compile(r"今天有什么工作要处理|下载豆包工作电脑版")
@@ -61,5 +69,5 @@ MAX_VIDEO = 600 * 1024 * 1024
 # 每个账号每天的视频生成额度（秒）。按本地日期归零；可用环境变量覆盖，便于灰度或调整额度。
 DAILY_VIDEO_SECONDS = int(os.getenv("DOUBAO_DAILY_VIDEO_SECONDS", "30") or "30")
 TERMINAL = ("downloaded", "needs_review", "failed")
-REAL_CHAT_URL = re.compile(r"/chat/(?!local_)[0-9A-Za-z_-]+(?:[/?#]|$)")
-CHAT_PAGE_URL = re.compile(r"/chat/[0-9A-Za-z_-]+(?:[/?#]|$)")
+REAL_CHAT_URL = re.compile(r"/chat/(?!local_|create-image(?:[/?#]|$))[0-9A-Za-z_-]+(?:[/?#]|$)")
+CHAT_PAGE_URL = re.compile(r"/chat/(?!create-image(?:[/?#]|$))([0-9A-Za-z_-]+)(?:[/?#]|$)")

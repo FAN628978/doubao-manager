@@ -169,6 +169,85 @@ REQUEST = VideoRequest(account_id='acc_fixture', mode='text2video', ratio='16:9'
                        duration=4, prompt='电影级3D半写实国漫，雨后城楼远景')
 
 
+@pytest.mark.parametrize('mode,ignored_video_clicks', [('manual', 1), ('auto', 0)])
+def test_ai_creation_opens_video_editor_before_submission(
+    monkeypatch, tmp_path, mode, ignored_video_clicks
+):
+    monkeypatch.setenv('DOUBAO_TEST_MODE', '1')
+    monkeypatch.delenv('DOUBAO_TEST_PAGE', raising=False)
+    monkeypatch.setenv('DOUBAO_POLL_SECONDS', '0.12')
+    entry_url = 'https://www.doubao.com/chat/create-image'
+    target = tmp_path / 'result.mp4'
+    creation_controls = '''<button role="tab" aria-selected="false"
+      data-testid="creation-skill-switch-tab-video"
+      onclick="window.videoClicks = (window.videoClicks || 0) + 1;
+        if (window.videoClicks > __IGNORED_CLICKS__) {
+          this.setAttribute('aria-selected', 'true');
+          document.getElementById('video-settings').hidden = false;
+        }">视频</button>
+    <div id="video-settings" hidden>
+      <button data-input-engine-actionbar-render-entry-key="creation-video-generation-params-panel"
+              onclick="this.nextElementSibling.hidden = false">自动 · 4s</button>
+      <button hidden onclick="this.previousElementSibling.textContent = '16:9 · 4s'">16:9</button>
+      <button data-input-engine-actionbar-control-key="video-model">Seedance 2.0 Fast</button>
+    </div>'''.replace('__IGNORED_CLICKS__', str(ignored_video_clicks))
+    html = HTML.replace('__MODE__', 'detail_panel').replace(
+        '<select data-testid="video-ratio" aria-label="画幅比例"><option>16:9</option><option>9:16</option></select>',
+        creation_controls,
+    ).replace(
+        "const text=editor.value; window.__sends.push(text);",
+        "const text=editor.value; window.__sends.push(text);"
+        "history.replaceState(null, '', '/chat/creation-session');",
+    )
+
+    async def run():
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                ctx = await browser.new_context()
+
+                async def route_request(route):
+                    if route.request.url == entry_url:
+                        await route.fulfill(body=html, content_type='text/html; charset=utf-8')
+                    else:
+                        await route.abort()
+
+                async def on_status(*_):
+                    pass
+
+                bound_urls = []
+
+                async def on_page(url):
+                    bound_urls.append(url)
+
+                async def manual_ready(page, _):
+                    assert (await automation.read_composer_state(page))['prompt'] == REQUEST.prompt
+
+                await ctx.route('**/*', route_request)
+                req = REQUEST.model_copy(update={'submit_mode': mode, 'model': 'Seedance 2.0 Fast'})
+                req._submit_entry = 'ai_creation'
+                result = await perform(ctx, req, {}, target, on_status, on_page,
+                                       on_manual_ready=manual_ready)
+                page = ctx.pages[-1]
+                assert await page.get_by_role('tab', name='视频').get_attribute('aria-selected') == 'true'
+                assert await page.get_by_role('button', name='16:9 · 4s').is_visible()
+                assert await page.evaluate('window.videoClicks') == ignored_video_clicks + 1
+                return result, bound_urls, await page.evaluate('window.__sends')
+            finally:
+                await browser.close()
+
+    result, bound_urls, sends = asyncio.run(run())
+    assert not web_api.CHAT_PAGE_URL.search(entry_url)
+    assert not web_api.REAL_CHAT_URL.search(entry_url)
+    if mode == 'manual':
+        assert result['manual'] and result['web_page_url'] == entry_url
+        assert bound_urls == sends == []
+    else:
+        assert bound_urls == ['https://www.doubao.com/chat/creation-session']
+        assert sends == [REQUEST.prompt]
+        assert target.is_file()
+
+
 def test_confirmation_answer_is_operator_specified_text():
     assert CONFIRM_ANSWER == ("以上严格执行我的要求，不许乱换模型，好好给我出视频，"
                               "不然就投诉你，请使用 Seedance 2.0 模型")
