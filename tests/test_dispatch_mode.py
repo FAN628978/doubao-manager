@@ -25,13 +25,6 @@ def _seed(tmp_path):
         )
 
 
-class _Ctx:
-    pages: list = []
-
-    async def new_page(self):
-        return None
-
-
 @pytest.fixture
 def bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("DOUBAO_TEST_MODE", "1")
@@ -45,17 +38,29 @@ def bridge(tmp_path, monkeypatch):
     execution_entries = []
     closed_accounts = []
     failure_pages = []
-    failures = {"remaining": 0}
+    failures = {"remaining": 0, "code": "WORKER_EXCEPTION"}
     completion = {"enabled": False}
 
     class Page:
         closed = False
+
+        async def goto(self, *_args, **_kwargs):
+            pass
+
+        async def wait_for_timeout(self, _milliseconds):
+            pass
 
         def is_closed(self):
             return self.closed
 
         async def close(self):
             self.closed = True
+
+    class Context:
+        pages = []
+
+        async def new_page(self):
+            return Page()
 
     async def fake_perform(ctx, req, assets, target, status, page_url, binding,
                            on_manual_ready=None, confirmation_text="",
@@ -68,7 +73,7 @@ def bridge(tmp_path, monkeypatch):
             page = Page()
             failure_pages.append(page)
             await on_review_page(page)
-            raise web_api.ReviewNeeded("WORKER_EXCEPTION", "模拟执行异常")
+            raise web_api.ReviewNeeded(failures["code"], "模拟执行异常")
         # 每个 TestClient 使用自己的事件循环，阻塞事件必须在当前循环里创建。
         if not completion["enabled"]:
             await asyncio.Event().wait()
@@ -79,7 +84,7 @@ def bridge(tmp_path, monkeypatch):
                 "web_page_url": "https://www.doubao.com/chat/x"}
 
     async def fake_browser(account_id):
-        return _Ctx()
+        return Context()
 
     async def fake_close_browser(account_id):
         closed_accounts.append(account_id)
@@ -797,6 +802,81 @@ def test_worker_exception_reselects_largest_quota_account_and_restarts_once(brid
         assert any("同账号仍有异常现场待检查" in event["message"] for event in events)
         assert bridge["closed_accounts"] == []
         assert not bridge["failure_pages"][0].is_closed()
+
+
+@pytest.mark.parametrize("source", ["worker", "recall"])
+@pytest.mark.parametrize("replacement_available", [True, False])
+def test_daily_quota_exhaustion_requeues_on_another_account(
+    bridge, tmp_path, monkeypatch, source, replacement_available,
+):
+    if replacement_available:
+        with application.db() as conn:
+            conn.execute(
+                "INSERT INTO accounts(id,name,note,profile_dir,created_at) "
+                "VALUES('account_2','second','',?,'2026-01-02T00:00:00+00:00')",
+                (str(tmp_path / "p2"),),
+            )
+    bridge["completion"]["enabled"] = True
+    url = "https://www.doubao.com/chat/quota-exhausted"
+    if source == "recall":
+        async def read_quota_page(_page):
+            return {"dailyQuotaExhausted": True, "videoCards": 0, "url": url}
+
+        monkeypatch.setattr(web_api, "read_state", read_quota_page)
+    else:
+        bridge["failures"].update(remaining=1, code=web_api.DAILY_QUOTA_EXHAUSTED)
+
+    with bridge["session"](track_browser_close=True) as client:
+        assert client.get("/api/settings/auto-switch-on-exception").json() == {
+            "auto_switch_on_exception": False,
+        }
+        created = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_1", "prompt": "网页报告免费额度用完",
+            "duration": 4, "submit_mode": "manual" if source == "recall" else "auto",
+            "auto_start": False,
+        })
+        assert created.status_code == 202, created.text
+        job_id = created.json()["id"]
+        endpoint = f"/api/v1/videos/generations/{job_id}"
+        if source == "recall":
+            with application.db() as conn:
+                conn.execute("UPDATE jobs SET status='needs_review' WHERE id=?", (job_id,))
+                conn.execute("UPDATE video_web_jobs SET web_page_url=? WHERE job_id=?", (url, job_id))
+        started = client.post(endpoint + ("/recall" if source == "recall" else "/dispatch"))
+        assert started.status_code == 200, started.text
+
+        if replacement_available:
+            state = _wait_status(client, job_id, {"downloaded"})
+            assert state["status"] == "downloaded", state
+            assert state["account_id"] == "account_2"
+        else:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                state = client.get(endpoint).json()
+                if state["web"]["next_retry_at"]:
+                    break
+                time.sleep(0.02)
+            assert state["status"] == "queued" and state["web"]["next_retry_at"], state
+            assert state["account_id"] is None
+            assert state["web"]["dispatched_at"]
+        assert state["web"]["submit_mode"] == "auto"
+        assert state["web"]["excluded_account_id"] == "account_1"
+        events = [event["message"] for event in client.get(endpoint + "/events").json()]
+        cleaned = next(i for i, message in enumerate(events) if "已清理账号" in message)
+        restarted = next(i for i, message in enumerate(events) if "解除原账号" in message)
+        assert cleaned < restarted
+
+    expected_accounts = ["account_1"] if source == "worker" else []
+    if replacement_available:
+        expected_accounts.append("account_2")
+    assert bridge["execution_accounts"] == expected_accounts
+    assert bridge["closed_accounts"][0] == "account_1"
+    with application.db() as conn:
+        quota = web_api.quota_summary(conn, "account_1")
+        assert quota["remaining_seconds"] == 3
+        assert quota["reserved_seconds"] == 0
+        assert quota["manually_exhausted"] is False
+        assert conn.execute("SELECT paused FROM accounts WHERE id='account_1'").fetchone()[0] == 0
 
 
 def test_task_acceptance_switch_rejects_only_new_tasks(bridge):

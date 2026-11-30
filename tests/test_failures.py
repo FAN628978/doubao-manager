@@ -213,6 +213,7 @@ def test_force_redownload_keeps_archived_status_while_recalling(tmp_path, monkey
     ('upload_not_confirmed', 'UPLOAD_UNVERIFIED'),
     ('captcha', 'VERIFICATION_REQUIRED'),
     ('quota', 'ACCOUNT_LIMIT'),
+    ('daily_quota_after_send', 'DAILY_VIDEO_QUOTA_EXHAUSTED'),
     ('login', 'LOGIN_REQUIRED'),
     ('submit_absent', 'SUBMIT_NOT_FOUND'),
     ('never_finishes', 'WAIT_TIMEOUT'),
@@ -232,6 +233,9 @@ def test_fail_closed_no_false_success(case, expected, tmp_path, monkeypatch):
         html = html.replace("status.setAttribute('data-asset-status','uploaded')", "status.setAttribute('data-asset-status','pending')")
     if case == 'captcha': html = html.replace('<div id="message"></div>', '<div id="message">请输入验证码</div>')
     if case == 'quota': html = html.replace('<div id="message"></div>', '<div id="message">次数已用完</div>')
+    if case == 'daily_quota_after_send':
+        html = html.replace('setTimeout(complete,250);',
+                            'setTimeout(()=>{msg.innerText="今日视频生成免费额度已用完。开通订阅畅享更多额度。";},250);')
     if case == 'login': html = html.replace('<div id="message"></div>', '<div id="message">请先登录</div>')
     if case == 'submit_absent': html = html.replace('type="submit" id="generate"', 'type="button" id="generate"')
     if case == 'never_finishes': html = html.replace('setTimeout(complete,250);', '// never completes\n')

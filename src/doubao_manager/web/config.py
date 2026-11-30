@@ -20,6 +20,8 @@ MANUAL_WAIT = "awaiting_manual_send"
 MANUAL_FAILED = "MANUAL_CONFIRMED_FAILED"
 # 操作者主动取消：任务停止、释放资源，并进入可删除的 failed 终态。
 USER_CANCELED = "USER_CANCELED"
+DAILY_QUOTA_EXHAUSTED = "DAILY_VIDEO_QUOTA_EXHAUSTED"
+DAILY_QUOTA_NOTICE = "今日视频生成免费额度已用完"
 
 # Doubao web drives video generation as a chat conversation. Observed on 2026-10-28:
 # the assistant echoes the parsed parameters and waits for the user to confirm before

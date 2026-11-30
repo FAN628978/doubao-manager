@@ -253,6 +253,39 @@ def test_confirmation_answer_is_operator_specified_text():
                               "不然就投诉你，请使用 Seedance 2.0 模型")
 
 
+def test_daily_quota_notice_uses_the_current_reply_or_visible_notice():
+    notice = "今日视频生成<br>免费额度已用完。开通订阅畅享更多额度。"
+
+    async def run():
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await browser.new_page()
+                history = f'<div data-testid="receive_message">{notice}</div>'
+                current = '<div data-testid="receive_message">正在生成视频</div>'
+                await page.set_content(history)
+                with pytest.raises(ReviewNeeded) as err:
+                    automation.check_daily_video_quota(await automation.read_state(page))
+                assert err.value.code == web_api.DAILY_QUOTA_EXHAUSTED
+
+                await page.set_content(history + current)
+                assert not (await automation.read_state(page))["dailyQuotaExhausted"]
+
+                sent = f'<div data-testid="send_message"><div data-testid="message_content">{notice}</div></div>'
+                await page.set_content(current + sent)
+                assert not (await automation.read_state(page))["dailyQuotaExhausted"]
+
+                await page.set_content(
+                    history + current + f'<div role="dialog">{notice}<button aria-label="关闭">×</button></div>'
+                )
+                assert (await automation.read_state(page))["dailyQuotaExhausted"]
+                assert await automation.dismiss_blocking_dialogs(page) == 0
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
 def test_confirm_gate_answered_once_then_archived(monkeypatch, tmp_path):
     seen = prepare(monkeypatch, 'needconfirm')
     target = tmp_path / 'result.mp4'

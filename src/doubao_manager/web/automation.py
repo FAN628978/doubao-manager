@@ -26,6 +26,8 @@ from .config import (
     CONFIRM_LABELS,
     CREATION_VIDEO_SETTINGS,
     CREATION_VIDEO_TAB,
+    DAILY_QUOTA_EXHAUSTED,
+    DAILY_QUOTA_NOTICE,
     DEFAULT_VIDEO_SUBMIT_ENTRY,
     DETAIL_PANEL,
     DETAIL_SAVE,
@@ -160,7 +162,7 @@ async def dismiss_blocking_dialogs(page) -> int:
     state and must remain visible for the normal automation or a human operator.
     """
     try:
-        closed = await page.evaluate(r"""() => {
+        closed = await page.evaluate(r"""(dailyQuotaNotice) => {
           const visible = el => {
             if (!(el instanceof HTMLElement)) return false;
             const s = getComputedStyle(el), r = el.getBoundingClientRect();
@@ -189,7 +191,7 @@ async def dismiss_blocking_dialogs(page) -> int:
           for (const root of [...new Set(roots)]) {
             if (!visible(root) || root.querySelector('video')) continue;
             const text = (root.innerText || '').replace(/\s+/g, ' ').trim();
-            if (protectedText.test(text)) continue;
+            if (protectedText.test(text) || text.replace(/\s+/g, '').includes(dailyQuotaNotice)) continue;
             const candidates = Array.from(root.querySelectorAll(`${closeSelector},button,[role="button"]`));
             const close = candidates.find(el => {
               if (!visible(el) || clicked.has(el)) return false;
@@ -204,7 +206,7 @@ async def dismiss_blocking_dialogs(page) -> int:
             count += 1;
           }
           return count;
-        }""")
+        }""", DAILY_QUOTA_NOTICE)
     except Exception:
         return 0
     if closed:
@@ -598,8 +600,18 @@ async def read_state(page):
       if (result) cards += result.querySelectorAll('video').length;
       const text = (document.body?.innerText || '').slice(-5500);
       const scope = lastText || text.slice(-1500);
+      const sentRow = '[data-testid="send_message"]';
+      const hasQuotaNotice = value => (value || '').replace(/\s+/g, '').includes(cfg.dailyQuotaNotice);
+      const latestReply = messages.findLast(message => message.getClientRects().length && !message.closest(sentRow));
+      const dailyQuotaExhausted = hasQuotaNotice(latestReply?.innerText) ||
+        (hasQuotaNotice(text) && (
+          Array.from(document.querySelectorAll('[role="alert"],[role="status"],[role="dialog"],[aria-modal="true"]'))
+            .some(notice => notice.getClientRects().length &&
+              !notice.closest(cfg.messageSel + ',' + sentRow) && hasQuotaNotice(notice.innerText)) ||
+          !Array.from(document.querySelectorAll(cfg.messageSel + ',' + sentRow))
+            .some(message => hasQuotaNotice(message.innerText))));
       return {videoUrls, videoUrl: videoUrls.at(-1) || null, url: location.href, text,
-        messageCount: messages.length, lastMessageText: lastText.slice(-2000), videoCards: cards,
+        messageCount: messages.length, lastMessageText: lastText.slice(-2000), videoCards: cards, dailyQuotaExhausted,
         awaitingConfirm: new RegExp(cfg.confirmAsk).test(scope) && !cards,
         generationStarted: new RegExp(cfg.started).test(scope),
         failed: /生成失败|任务失败/.test(scope),
@@ -610,7 +622,13 @@ async def read_state(page):
         done: /生成完成|视频已生成|生成成功|视频生成好了|completed/i.test(text) ||
                  cards > 0 || !!document.querySelector('[data-generation-status="completed"]')};
     }""", {"messageSel": ASSISTANT_MESSAGE, "cardSel": VIDEO_CARD,
-           "confirmAsk": CONFIRM_ASK, "started": GENERATION_STARTED})
+           "confirmAsk": CONFIRM_ASK, "started": GENERATION_STARTED,
+           "dailyQuotaNotice": DAILY_QUOTA_NOTICE})
+
+
+def check_daily_video_quota(state):
+    if state.get("dailyQuotaExhausted"):
+        raise ReviewNeeded(DAILY_QUOTA_EXHAUSTED, "豆包提示今日视频生成免费额度已用完")
 
 
 async def read_composer_state(page):
@@ -1039,6 +1057,8 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
         t = s["text"]
         if re.search(r"人机验证|安全验证|验证码|captcha", t, re.I):
             raise ReviewNeeded("VERIFICATION_REQUIRED", "页面要求人工验证")
+        if int(s.get("videoCards") or 0) <= baseline_cards:
+            check_daily_video_quota(s)
         if re.search(r"额度不足|次数已用完|已达上限|请开通会员", t):
             raise ReviewNeeded("ACCOUNT_LIMIT", "账号额度不足，不自动换号")
         if s["failed"]:
@@ -1053,8 +1073,9 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
             await on_status("confirming", "豆包要求确认生成参数，正在发送确认语")
             await automatic_step_delay()
             how = await confirm_pending_generation(page, confirmation_text)
-            verdict, _ = await wait_confirm_send(
+            verdict, confirmed_state = await wait_confirm_send(
                 page, s, baseline_cards, float(os.getenv("DOUBAO_CONFIRM_SEND_GRACE", "10")))
+            check_daily_video_quota(confirmed_state)
             if verdict == "not_sent":
                 raise ReviewNeeded("CONFIRM_NOT_SENT", "确认生成的消息没有发出去；未消耗额度，需人工核对页面")
             await on_status("generating", f"确认语已发送，等待豆包生成（将消耗额度）：{how}")
@@ -1138,6 +1159,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
             raise ReviewNeeded("LOGIN_REQUIRED", "请在浏览器内人工登录")
         if re.search(r"人机验证|安全验证|验证码|captcha", baseline["text"], re.I):
             raise ReviewNeeded("VERIFICATION_REQUIRED", "页面要求人工验证；未提交任务")
+        check_daily_video_quota(baseline)
         if re.search(r"额度不足|次数已用完|已达上限|请开通会员", baseline["text"]):
             raise ReviewNeeded("ACCOUNT_LIMIT", "账号额度不足；未提交任务，不自动换号")
         if await dismiss_blocking_dialogs(page):
@@ -1171,6 +1193,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         await editor.fill(prompt_text)  # Do not fake duration/ratio via prompt.
         before_submit = await read_composer_state(page)
         initial = await read_state(page)
+        check_daily_video_quota(initial)
         if on_binding is not None:
             await on_binding(int(initial.get("videoCards") or 0))
         if req.submit_mode == "manual":
@@ -1193,6 +1216,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         for _ in range(20):
             await page.wait_for_timeout(250)
             after = await read_state(page)
+            check_daily_video_quota(after)
             composer_after = await read_composer_state(page)
             prompt_cleared = bool(before_submit["prompt"]) and not composer_after["prompt"]
             attachments_consumed = (before_submit["attachmentCount"] == 0 or

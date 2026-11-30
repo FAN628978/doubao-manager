@@ -28,6 +28,7 @@ from .automation import *
 from .config import (
     ACTIVE,
     CHAT_PAGE_URL,
+    DAILY_QUOTA_EXHAUSTED,
     DAILY_VIDEO_SECONDS,
     MANUAL_FAILED,
     MANUAL_WAIT,
@@ -1464,7 +1465,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     prepared_pages.pop(jobid, None)
             if account_claimed:
                 await release_account_slot_if_finished(jobid, req.account_id)
-            if (
+            if worker_error_code == DAILY_QUOTA_EXHAUSTED:
+                await retry_after_daily_video_quota(jobid, req.account_id)
+            elif (
                 worker_error_code
                 and auto_switch_allowed
                 and local_auto_switch_on_exception()
@@ -2183,10 +2186,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "manual_controls": manual_controls,
         }
 
-    @app.post("/api/v1/videos/generations/{jobid}/exhaust-account-quota", tags=["Chrome Extension"])
-    async def exhaust_account_quota(jobid: str, x_api_key: Optional[str] = Header(None)):
+    def clear_job_account_quota(jobid: str):
         """Keep the bound account just below the current task's required quota."""
-        auth(x_api_key); ensure_schema()
         item = detail(jobid)
         account_id = item.get("account_id") or ""
         if not account_id:
@@ -2252,6 +2253,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 f"比本任务 {duration} 秒少 1 秒"
             ),
         }
+
+    @app.post("/api/v1/videos/generations/{jobid}/exhaust-account-quota", tags=["Chrome Extension"])
+    async def exhaust_account_quota(jobid: str, x_api_key: Optional[str] = Header(None)):
+        auth(x_api_key); ensure_schema()
+        return clear_job_account_quota(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/start",tags=["Doubao Web Video"])
     async def start(jobid:str,x_api_key:Optional[str]=Header(None)):
@@ -2521,6 +2527,31 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ) from exc
         prepared_pages.pop(jobid, None)
 
+    async def retry_after_daily_video_quota(jobid: str, account_id: str) -> None:
+        lock = restart_locks.setdefault(jobid, asyncio.Lock())
+        if lock.locked():
+            return
+        async with lock:
+            item = detail(jobid)
+            if (
+                item["status"] == "needs_review"
+                and item.get("account_id") == account_id
+                and item["web"]["error_code"] == DAILY_QUOTA_EXHAUSTED
+                and not item["web"]["operator_takeover"]
+            ):
+                try:
+                    clear_job_account_quota(jobid)
+                    await restart_with_new_account(jobid, account_id)
+                except Exception as exc:
+                    logger.exception("Could not clear quota and restart job %s", jobid)
+                    with db() as c:
+                        c.execute(
+                            "INSERT INTO video_web_events(job_id,status,message,timestamp) "
+                            "SELECT id,status,?,? FROM jobs WHERE id=?",
+                            (f"额度提示后的自动操作失败：{getattr(exc, 'detail', str(exc))}"[:350],
+                             ts(), jobid),
+                        )
+
     async def auto_switch_after_exception(
         jobid: str, previous_account_id: str, error_code: str
     ) -> None:
@@ -2590,6 +2621,25 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         start_worker(jobid, req, avoid_account_for(jobid))
         return detail(jobid)
 
+    async def restart_with_new_account(jobid: str, previous_account_id: str) -> None:
+        item = detail(jobid)
+        await close_previous_browser_before_restart(jobid, previous_account_id)
+        if item["status"] == "queued":
+            release_job_quota_hold(jobid)
+        req = await reset_generation(
+            jobid, rematch_account=True, allow_unfinished=True
+        )
+        req.submit_mode = "auto"
+        avoid_account_id = previous_account_id or avoid_account_for(jobid)
+        with db() as c:
+            c.execute(
+                "UPDATE video_web_jobs SET submit_mode='auto',avoid_account_id=?,"
+                "excluded_account_id=CASE WHEN ?<>'' THEN ? ELSE excluded_account_id END "
+                "WHERE job_id=?",
+                (avoid_account_id, previous_account_id, previous_account_id, jobid),
+            )
+        start_worker(jobid, req, avoid_account_id)
+
     @app.post("/api/v1/videos/generations/{jobid}/restart-auto", tags=["Doubao Web Video"])
     async def restart_auto(jobid: str, x_api_key: Optional[str] = Header(None)):
         """Close the old account window, then restart with a fresh available account."""
@@ -2607,23 +2657,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 if pending.get(jobid) is task:
                     pending.pop(jobid, None)
 
-            item = detail(jobid)
-            await close_previous_browser_before_restart(jobid, previous_account_id)
-            if item["status"] == "queued":
-                release_job_quota_hold(jobid)
-            req = await reset_generation(
-                jobid, rematch_account=True, allow_unfinished=True
-            )
-            req.submit_mode = "auto"
-            avoid_account_id = previous_account_id or avoid_account_for(jobid)
-            with db() as c:
-                c.execute(
-                    "UPDATE video_web_jobs SET submit_mode='auto',avoid_account_id=?,"
-                    "excluded_account_id=CASE WHEN ?<>'' THEN ? ELSE excluded_account_id END "
-                    "WHERE job_id=?",
-                    (avoid_account_id, previous_account_id, previous_account_id, jobid),
-                )
-            start_worker(jobid, req, avoid_account_id)
+            await restart_with_new_account(jobid, previous_account_id)
             return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/reset",tags=["Doubao Web Video"])
@@ -3485,6 +3519,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         download_succeeded = False
         account_id = ""
         account_claimed = False
+        daily_quota_exhausted = False
         try:
             item = detail(jobid)
             account_id = item.get("account_id")
@@ -3537,6 +3572,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     load_grace = float(os.getenv("DOUBAO_RECALL_LOAD_GRACE", "20"))
                     deadline = (asyncio.get_running_loop().time()
                                 + float(os.getenv("DOUBAO_RECALL_TIMEOUT", "900")))
+                    raw_index = item["web"].get("result_card_index")
                     while asyncio.get_running_loop().time() < deadline:
                         with db() as c:
                             c.execute(
@@ -3550,6 +3586,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                             raise ReviewNeeded("LOGIN_REQUIRED", "召回时发现账号需要重新登录")
                         if re.search(r"人机验证|安全验证|验证码|captcha", text, re.I):
                             raise ReviewNeeded("VERIFICATION_REQUIRED", "召回页面要求人工验证")
+                        if (
+                            not preserve_downloaded
+                            and int(state.get("videoCards") or 0) <= int(raw_index or 0)
+                        ):
+                            check_daily_video_quota(state)
                         if await dismiss_blocking_dialogs(page):
                             state = await read_state(page)
                         if state["failed"] and preserve_downloaded:
@@ -3566,7 +3607,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                             raise ReviewNeeded("CONFIRM_REQUIRED", "页面仍等待确认；召回不会自动补发确认消息")
 
                         card_count = int(state.get("videoCards") or 0)
-                        raw_index = item["web"].get("result_card_index")
                         card_index = int(raw_index) if raw_index is not None else None
                         if card_index is None and card_count == 1:
                             card_index = 0
@@ -3612,6 +3652,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 emit(jobid, "downloaded", "重新下载失败，已保留原归档视频：" + e.message, code=e.code)
             else:
                 emit(jobid, "needs_review", e.message, code=e.code)
+                daily_quota_exhausted = e.code == DAILY_QUOTA_EXHAUSTED
         except Exception as e:
             if preserve_downloaded:
                 emit(jobid, "downloaded", "重新下载失败，已保留原归档视频：" + str(e)[:300], code="RECALL_EXCEPTION")
@@ -3622,6 +3663,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             pending.pop(jobid, None)
             if account_claimed:
                 await release_account_slot_if_finished(jobid, account_id)
+            if daily_quota_exhausted:
+                await retry_after_daily_video_quota(jobid, account_id)
             if download_succeeded:
                 await cleanup_downloaded_browser(jobid, account_id, page=page)
 
