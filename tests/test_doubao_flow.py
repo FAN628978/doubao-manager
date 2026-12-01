@@ -311,7 +311,7 @@ def test_confirm_gate_answered_once_then_archived(monkeypatch, tmp_path):
                 sends = await ctx.pages[-1].evaluate('window.__sends')
                 prepared, sent, confirmed = await ctx.pages[-1].evaluate('window.stepTimes')
                 assert sent - prepared >= 10_000
-                assert confirmed - sent >= 10_000
+                assert confirmed - sent >= 20_000
             finally:
                 await browser.close()
             return out, sends

@@ -16,6 +16,7 @@ ACTIVE = ("opening", "configuring", "uploading", "submitting", "generating", "co
 # 它不持有账号锁（worker 已结束），但仍占用处理队列名额；服务重启时单独转为需人工复查。
 MANUAL_WAIT = "awaiting_manual_send"
 SUBMISSION_STEP_SECONDS = 10
+CONFIRMATION_DELAY_SECONDS = 20
 # 操作者在管理台明确判定失败：与自动检测到的 failed 区分开，H3 收到该错误码后不再把
 # manual 任务当成“还能重新发送”而继续等待。
 MANUAL_FAILED = "MANUAL_CONFIRMED_FAILED"

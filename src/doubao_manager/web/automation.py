@@ -46,6 +46,7 @@ from .config import (
     SIDEBAR_FAILED,
     SUBMIT_SELECTORS,
     SUBMISSION_STEP_SECONDS,
+    CONFIRMATION_DELAY_SECONDS,
     TRUSTED_CDNS,
     VIDEO_CARD,
     VIDEO_SUBMIT_PAGES,
@@ -1051,7 +1052,7 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
     known_urls = set(initial.get("videoUrls") or [initial.get("videoUrl")]) - {None}
     started_at = asyncio.get_running_loop().time()
     deadline = started_at + timeout_seconds
-    confirm_not_before = (submitted_at if submitted_at is not None else started_at) + SUBMISSION_STEP_SECONDS
+    confirm_not_before = (submitted_at if submitted_at is not None else started_at) + CONFIRMATION_DELAY_SECONDS
     stable, confirmation_answered = 0, False
     confirmation_probe_index = 0
     while asyncio.get_running_loop().time() < deadline:
