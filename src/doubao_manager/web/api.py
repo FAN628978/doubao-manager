@@ -153,10 +153,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ).fetchone()
         return row is not None
 
+    def account_slot_is_busy(account_id: str, jobid: str) -> bool:
+        return (bool(account_owners.get(account_id, set()) - {jobid})
+                or persisted_account_is_busy(account_id, jobid))
+
     def account_is_busy(account_id: str, ignore_jobid: str = "") -> bool:
-        if account_owners.get(account_id, set()) - {ignore_jobid}:
-            return True
-        if persisted_account_is_busy(account_id, ignore_jobid):
+        """Protect other tasks and their tabs when closing the account window."""
+        if account_slot_is_busy(account_id, ignore_jobid):
             return True
         for other_jobid, task in list(pending.items()):
             if other_jobid == ignore_jobid or task.done():
@@ -474,30 +477,29 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         except RuntimeError:
             processing_job_ids.discard(jobid)
 
-    async def acquire_account_slot(jobid: str, account_id: str) -> None:
-        """Wait for exclusive ownership of one account browser context."""
+    async def acquire_queued_account_slot(jobid: str, account_id: str) -> bool:
+        """Wait until the selected account is idle or the selection changes."""
+        def selection_changed() -> bool:
+            with db() as c:
+                row = c.execute("SELECT status,account_id FROM jobs WHERE id=?", (jobid,)).fetchone()
+            return not row or row["status"] != "queued" or row["account_id"] != account_id
+
         async with account_condition:
             await account_condition.wait_for(
-                lambda: not (account_owners.get(account_id, set()) - {jobid})
-                and not persisted_account_is_busy(account_id, jobid)
+                lambda: selection_changed() or not account_slot_is_busy(account_id, jobid)
             )
-            account_owners.setdefault(account_id, set()).add(jobid)
-
-    async def try_acquire_account_slot(jobid: str, account_id: str) -> bool:
-        """Claim an idle account without waiting while holding a processing slot."""
-        async with account_condition:
-            if (account_owners.get(account_id, set()) - {jobid}
-                    or persisted_account_is_busy(account_id, jobid)):
+            if selection_changed():
                 return False
             account_owners.setdefault(account_id, set()).add(jobid)
             return True
 
-    async def acquire_account_slot_with_timeout(
-        jobid: str, account_id: str
-    ) -> bool:
-        """Register an account user; retained for existing worker call sites."""
-        await acquire_account_slot(jobid, account_id)
-        return True
+    async def try_acquire_account_slot(jobid: str, account_id: str) -> bool:
+        """Claim an idle account without waiting while holding a processing slot."""
+        async with account_condition:
+            if account_slot_is_busy(account_id, jobid):
+                return False
+            account_owners.setdefault(account_id, set()).add(jobid)
+            return True
 
     async def release_account_slot(jobid: str, account_id: str) -> None:
         async with account_condition:
@@ -1320,6 +1322,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                             req.account_id = None
                             raise HTTPException(409, "账号已被其他任务占用，等待空闲账号")
                         account_claimed = True
+                        current = get_job(jobid)
+                        if not current or current["status"] != "queued" or current["account_id"]:
+                            await release_processing_job(jobid)
+                            return
                         ensure_start_quota(jobid, req.account_id)
                     else:
                         ensure_start_quota(jobid, req.account_id)
@@ -1332,7 +1338,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     )
                     await release_processing_job(jobid)
                     return
-                if row["account_id"] is None:
+                if not row["account_id"]:
                     with db() as c:
                         c.execute("UPDATE jobs SET account_id=?,updated_at=? WHERE id=?",
                                   (req.account_id, ts(), jobid))
@@ -1352,11 +1358,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 # 同一账号只允许一个任务进入“正在处理”。如果账号正忙，先归还
                 # 全局处理名额，在待处理状态等账号；拿到账号后再重新申请处理名额。
                 if not account_claimed:
-                    if not await try_acquire_account_slot(jobid, req.account_id):
+                    account_claimed = await try_acquire_account_slot(jobid, req.account_id)
+                    if not account_claimed:
                         await release_processing_job(jobid)
-                        await acquire_account_slot(jobid, req.account_id)
+                        account_claimed = await acquire_queued_account_slot(jobid, req.account_id)
+                        if not account_claimed:
+                            return
                         await acquire_processing_job(jobid)
-                    account_claimed = True
                 # Claim the persisted state last. If another action changed the job
                 # while we waited, back out without starting.
                 with db() as c:
@@ -1370,7 +1378,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         req.submit_mode = web_row["submit_mode"] or "auto"
                     claimed = c.execute(
                         "UPDATE jobs SET status='opening',updated_at=? "
-                        "WHERE id=? AND status='queued'", (ts(), jobid))
+                        "WHERE id=? AND status='queued' AND account_id=?",
+                        (ts(), jobid, req.account_id))
                     if not claimed.rowcount:
                         await release_processing_job(jobid)
                         return
@@ -1777,6 +1786,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                       (jobid, item["status"],
                        f"操作者把账号改为 {account_label(new_account)}" if new_account
                        else "操作者取消账号，任务将在进入处理前自动分配", ts()))
+        if changed_account:
+            async with account_condition:
+                account_condition.notify_all()
         return detail(jobid)
 
     def job_video_path(jobid: str) -> Path | None:
@@ -3335,7 +3347,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         task = pending.get(jobid)
         if task is not None and not task.done():
             raise HTTPException(409, "任务正在执行，请稍后再发送确认语")
-        if account_is_busy(account_id, ignore_jobid=jobid):
+        if account_slot_is_busy(account_id, jobid):
             raise HTTPException(409, "该账号正在处理另一个任务，请等待账号空闲后再发送确认语")
         # 人工发送任务常停留在还没有真实会话 URL 的标签页上；有活动准备页就直接复用。
         prepared = prepared_pages.get(jobid)
@@ -3514,17 +3526,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             c.execute("""UPDATE video_web_jobs SET recall_state='', recall_token='', recall_started_at=''
                          WHERE job_id=? AND recall_token=?""", (jobid, token))
 
-    async def recall_worker(jobid: str, token: str, preserve_downloaded: bool = False):
+    async def recall_worker(jobid: str, account_id: str, token: str, preserve_downloaded: bool):
         page = None
         download_succeeded = False
-        account_id = ""
-        account_claimed = False
         daily_quota_exhausted = False
         try:
             item = detail(jobid)
-            account_id = item.get("account_id")
-            await acquire_account_slot(jobid, account_id)
-            account_claimed = True
             idle_close = idle_close_tasks.pop(account_id, None)
             if idle_close is not None and not idle_close.done():
                 idle_close.cancel()
@@ -3661,62 +3668,65 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         finally:
             release_recall(jobid, token)
             pending.pop(jobid, None)
-            if account_claimed:
-                await release_account_slot_if_finished(jobid, account_id)
+            await release_account_slot_if_finished(jobid, account_id)
             if daily_quota_exhausted:
                 await retry_after_daily_video_quota(jobid, account_id)
             if download_succeeded:
                 await cleanup_downloaded_browser(jobid, account_id, page=page)
 
     async def begin_recall(jobid: str, wait: bool = False, force_redownload: bool = False):
-        item = detail(jobid)
-        preserve_downloaded = item["status"] == "downloaded"
-        if preserve_downloaded and not force_redownload:
-            return item
-        allowed = ("downloaded", "needs_review", "failed", MANUAL_WAIT, "confirming", "generating")
-        if item["status"] not in allowed:
-            raise HTTPException(409, "仅需复查、失败或待人工发送的任务可以关联/召回")
-        prepared = prepared_pages.get(jobid)
-        reusable = prepared is not None and not prepared.is_closed()
-        if prepared is not None and not reusable:
-            prepared_pages.pop(jobid, None)
-        url = (item["web"].get("web_page_url") or "").strip()
-        if not reusable:
-            if not url or not CHAT_PAGE_URL.search(url):
-                if item["status"] == MANUAL_WAIT:
-                    raise HTTPException(409, "准备页面已关闭，且未记录具体会话；请在豆包历史记录中人工核对，"
-                                             "并用“复查归档”导入视频")
-                raise HTTPException(409, "该任务没有记录具体会话页，无法召回")
-            p = urlparse(url)
-            is_test_page = (os.getenv("DOUBAO_TEST_MODE") == "1" and p.scheme == "http"
-                            and p.hostname in ("127.0.0.1", "localhost"))
-            if not is_test_page and (p.scheme != "https" or p.hostname not in ("doubao.com", "www.doubao.com")):
-                raise HTTPException(422, "任务网页不是受信任的豆包地址")
-        account_id = item.get("account_id")
-        if not account_id:
-            raise HTTPException(409, "任务所属账号已删除")
-        task = pending.get(jobid)
-        if task is not None and not task.done():
-            # A submitted generation may remain "generating" while its automatic
-            # result watcher is stalled. An explicit download may replace that
-            # watcher only after a card has been bound; recall itself never submits.
-            if (item["status"] != "generating"
-                    or item["web"].get("result_card_index") is None):
-                return item
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        async with account_condition:
             item = detail(jobid)
-        if account_is_busy(account_id, ignore_jobid=jobid):
-            raise HTTPException(
-                409,
-                "该账号正在处理另一个任务；当前任务保留原状态，待账号空闲后再操作",
-            )
-        token = claim_recall(jobid, preserve_downloaded=preserve_downloaded)
-        if wait:
-            await recall_worker(jobid, token, preserve_downloaded=preserve_downloaded)
-            return detail(jobid)
-        pending[jobid] = asyncio.create_task(
-            recall_worker(jobid, token, preserve_downloaded=preserve_downloaded))
+            preserve_downloaded = item["status"] == "downloaded"
+            if preserve_downloaded and not force_redownload:
+                return item
+            allowed = ("downloaded", "needs_review", "failed", MANUAL_WAIT, "confirming", "generating")
+            if item["status"] not in allowed:
+                raise HTTPException(409, "仅需复查、失败或待人工发送的任务可以关联/召回")
+            prepared = prepared_pages.get(jobid)
+            reusable = prepared is not None and not prepared.is_closed()
+            if prepared is not None and not reusable:
+                prepared_pages.pop(jobid, None)
+            url = (item["web"].get("web_page_url") or "").strip()
+            if not reusable:
+                if not url or not CHAT_PAGE_URL.search(url):
+                    if item["status"] == MANUAL_WAIT:
+                        raise HTTPException(409, "准备页面已关闭，且未记录具体会话；请在豆包历史记录中人工核对，"
+                                                 "并用“复查归档”导入视频")
+                    raise HTTPException(409, "该任务没有记录具体会话页，无法召回")
+                p = urlparse(url)
+                is_test_page = (os.getenv("DOUBAO_TEST_MODE") == "1" and p.scheme == "http"
+                                and p.hostname in ("127.0.0.1", "localhost"))
+                if not is_test_page and (p.scheme != "https" or p.hostname not in ("doubao.com", "www.doubao.com")):
+                    raise HTTPException(422, "任务网页不是受信任的豆包地址")
+            account_id = item.get("account_id")
+            if not account_id:
+                raise HTTPException(409, "任务所属账号已删除")
+            task = pending.get(jobid)
+            replacing = task is not None and not task.done()
+            # Only a generation with a bound card can hand off to recall.
+            if replacing and (item["status"] != "generating"
+                              or item["web"].get("result_card_index") is None
+                              or item["web"].get("recall_state") == "recalling"):
+                return item
+            if account_slot_is_busy(account_id, jobid):
+                raise HTTPException(
+                    409,
+                    "该账号正在处理另一个任务；当前任务保留原状态，待账号空闲后再操作",
+                )
+            if replacing:
+                task.cancel()
+            else:
+                token = claim_recall(jobid, preserve_downloaded=preserve_downloaded)
+                account_owners.setdefault(account_id, set()).add(jobid)
+                if not wait:
+                    pending[jobid] = asyncio.create_task(
+                        recall_worker(jobid, account_id, token, preserve_downloaded))
+                    return detail(jobid)
+        if replacing:
+            await asyncio.gather(task, return_exceptions=True)
+            return await begin_recall(jobid, wait=wait, force_redownload=force_redownload)
+        await recall_worker(jobid, account_id, token, preserve_downloaded)
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/recall", tags=["Doubao Web Video"])

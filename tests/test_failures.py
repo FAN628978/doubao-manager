@@ -662,6 +662,11 @@ def test_open_page_and_download_can_supersede_stalled_generation(tmp_path, monke
         c.execute("INSERT INTO video_web_jobs(job_id,ratio,duration,web_page_url,result_card_index)"
                   " VALUES(?,?,?,?,?)",
                   ('job_active', '16:9', 4, target_page, 0))
+        c.execute(
+            "INSERT INTO jobs(id,project_id,episode_id,shot_id,prompt,account_id,status,created_at,updated_at) "
+            "SELECT 'job_waiting',project_id,episode_id,shot_id,prompt,account_id,'queued',created_at,updated_at "
+            "FROM jobs WHERE id='job_active'"
+        )
 
     class Page:
         def __init__(self, url='about:blank'):
@@ -732,10 +737,12 @@ def test_open_page_and_download_can_supersede_stalled_generation(tmp_path, monke
 
     def create_stalled_generation():
         task_holder['task'] = asyncio.create_task(stalled_generation())
+        task_holder['waiting'] = asyncio.create_task(asyncio.Event().wait())
 
     with TestClient(app2) as client:
         client.portal.call(create_stalled_generation)
         app2.state.video_pending['job_active'] = task_holder['task']
+        app2.state.video_pending['job_waiting'] = task_holder['waiting']
 
         opened = client.post('/api/v1/videos/generations/job_active/open-page')
         assert opened.status_code == 200, opened.text
@@ -753,6 +760,8 @@ def test_open_page_and_download_can_supersede_stalled_generation(tmp_path, monke
             time.sleep(0.02)
         assert state['status'] == 'downloaded'
         assert state['web']['recall_state'] == ''
+        assert not task_holder['waiting'].done()
+        client.portal.call(task_holder['waiting'].cancel)
 
 
 def test_close_page_only_closes_matching_tab_without_launching_browser(tmp_path, monkeypatch):

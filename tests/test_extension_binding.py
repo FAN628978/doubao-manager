@@ -379,7 +379,8 @@ def test_takeover_and_resume_affect_only_bound_task(tmp_path, monkeypatch):
     bridge = build_bridge(tmp_path, monkeypatch, browser_impl=blocked_browser)
     page = BoundPage()
     token = asyncio.run(bridge.state.video_bind_task_page("job_0", page))
-    asyncio.run(bridge.state.video_bind_task_page("job_1", BoundPage()))
+    other_page = BoundPage()
+    asyncio.run(bridge.state.video_bind_task_page("job_1", other_page))
 
     with TestClient(bridge) as client:
         takeover = client.post("/api/v1/videos/generations/job_0/takeover")
@@ -404,13 +405,13 @@ def test_takeover_and_resume_affect_only_bound_task(tmp_path, monkeypatch):
                 "SELECT operator_takeover FROM video_web_jobs WHERE job_id='job_0'"
             ).fetchone()[0] == 1
             connection.execute("UPDATE jobs SET status='failed' WHERE id='job_1'")
-        # A completed task may still have an open page; release that binding too.
-        bridge.state.video_prepared_pages.pop('job_1')
         resumed = client.post("/api/v1/videos/generations/job_0/resume-takeover")
         assert resumed.status_code == 200, resumed.text
         assert resumed.json()["status"] == "generating"
         assert resumed.json()["web"]["recall_state"] == "recalling"
         assert resumed.json()["web"]["operator_takeover"] == 0
+        assert bridge.state.video_prepared_pages["job_1"] is other_page
+        assert not other_page.is_closed()
 
 
 @pytest.mark.parametrize("takeover_status", [

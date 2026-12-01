@@ -867,6 +867,74 @@ def _make_scheduling_db(tmp_path, names):
     return db, get_account, get_job
 
 
+def test_reassigning_dispatched_job_releases_its_wait_for_the_old_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOUBAO_TEST_MODE", "1")
+    monkeypatch.setenv("DOUBAO_MAX_CONCURRENT_ACCOUNTS", "0")
+    db, get_account, get_job = _make_scheduling_db(tmp_path, ["account_1", "account_2"])
+
+    async def run():
+        app = FastAPI()
+        started = {prompt: asyncio.Event() for prompt in ("first", "second", "waiting")}
+        release = {prompt: asyncio.Event() for prompt in started}
+        accounts = {}
+
+        async def fake_browser(account_id):
+            return account_id
+
+        async def fake_perform(context, req, assets, target, *_args, **_kwargs):
+            accounts[req.prompt] = context
+            started[req.prompt].set()
+            await release[req.prompt].wait()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"video")
+            return {"output": str(target), "video_url": "https://example.com/video.mp4",
+                    "web_page_url": "https://www.doubao.com/chat/test"}
+
+        monkeypatch.setattr(web_api, "perform", fake_perform)
+        web_api.mount_video_api(
+            app, db=db, get_account=get_account, get_job=get_job, browser=fake_browser,
+            base_dir=tmp_path, downloads_dir=tmp_path / "videos", serialize=dict,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://local"
+        ) as client:
+            jobs = {}
+            for prompt, account_id in (
+                ("first", "account_1"), ("second", "account_2"), ("waiting", "account_1")
+            ):
+                response = await client.post("/api/v1/videos/generations", json={
+                    "prompt": prompt, "account_id": account_id, "duration": 4,
+                    "submit_mode": "auto", "auto_start": True,
+                })
+                assert response.status_code == 202, response.text
+                jobs[prompt] = response.json()["id"]
+            for prompt in ("first", "second"):
+                await asyncio.wait_for(started[prompt].wait(), timeout=2)
+
+            waiting_job = jobs["waiting"]
+            waiting_worker = app.state.video_pending[waiting_job]
+            changed = await client.post(
+                f"/api/jobs/{waiting_job}/account", json={"account_id": "account_2"}
+            )
+            assert changed.status_code == 200, changed.text
+            await asyncio.wait_for(asyncio.shield(waiting_worker), timeout=2)
+            assert not release["first"].is_set()
+
+            assert app.state.video_redispatch() == 1
+            await asyncio.sleep(0)
+            assert get_job(waiting_job)["status"] == "queued"
+            assert not started["waiting"].is_set()
+
+            release["second"].set()
+            await asyncio.wait_for(started["waiting"].wait(), timeout=2)
+            assert accounts["waiting"] == get_job(waiting_job)["account_id"] == "account_2"
+            for event in release.values():
+                event.set()
+            await asyncio.gather(*app.state.video_pending.values())
+
+    asyncio.run(run())
+
+
 def test_same_account_does_not_deadlock_execution_and_account_lanes(tmp_path, monkeypatch):
     """任务 A 等账号、任务 B 等执行名额时，不得互相等待。
 
