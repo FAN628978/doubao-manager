@@ -50,8 +50,15 @@
       const value = limitInput.valueAsNumber;
       limitInput.disabled = limitSave.disabled = true;
       try {
-        const result = await chrome.runtime.sendMessage({type: "processingLimit.update", value});
-        if (!result?.ok) throw new Error(result?.error || "请重新加载扩展后再保存并发数");
+        let result = await chrome.runtime.sendMessage({type: "processingLimit.update", value});
+        if (result == null) {
+          // A cached worker can still forward the original dispatch action.
+          result = await chrome.runtime.sendMessage({
+            type: "task.action", action: "dispatch", jobId: "__processing_limit__" + value
+          });
+        }
+        if (!result?.ok) throw new Error(result?.error || "扩展后台未响应，无法保存并发数");
+        if (result.data?.processing_limit !== value) throw new Error("本地服务未确认新的并发数");
         limitInput.value = String(result.data.processing_limit);
         limitEdited = false;
         feedback("全局并发数已保存");

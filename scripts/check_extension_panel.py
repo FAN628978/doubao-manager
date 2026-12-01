@@ -114,8 +114,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):  # noqa: N802
-        POSTS.append(self.path)
-        body = b'{"ok":true}'
+        if self.path == "/api/v1/videos/generations/__processing_limit__6/dispatch":
+            LIMIT["processing_limit"] = 6
+            body = json.dumps(LIMIT).encode()
+        else:
+            POSTS.append(self.path)
+            body = b'{"ok":true}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -250,8 +254,14 @@ async def verify_context(
         ).locator('[data-role="confirm"]').count() == 0
     if restarted:
         assert "job-a" in first_text
+        assert context.service_workers[0].url.endswith("/cached-worker.js")
         await first.get_by_role("button", name="任务", exact=True).click()
-        await expect(first.get_by_role("spinbutton", name="全局并发数")).to_have_value("0")
+        limit = first.get_by_role("spinbutton", name="全局并发数")
+        await expect(limit).to_have_value("0")
+        await limit.fill("6")
+        await first.get_by_role("button", name="保存", exact=True).click()
+        await expect(first.locator('[data-role="feedback"]')).to_have_text("全局并发数已保存")
+        assert LIMIT["processing_limit"] == 6
     await first.locator("#doubao-manager-extension-root").evaluate(
         "host => host.shadowRoot.querySelector('[data-action=close]').click()"
     )
@@ -296,6 +306,14 @@ async def check() -> None:
                 legacy_worker.unlink()
                 shutil.copy2(source / "manifest.json", extension / "manifest.json")
                 await verify_context(playwright, executable, profile, api_base, root)
+                # Pair the current panel with a worker lacking processingLimit.update.
+                cached_manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+                cached_manifest["background"]["service_worker"] = "cached-worker.js"
+                (extension / "manifest.json").write_text(json.dumps(cached_manifest), encoding="utf-8")
+                worker_js = (source / "task-worker.js").read_text(encoding="utf-8")
+                (extension / "cached-worker.js").write_text(
+                    worker_js.replace('"processingLimit.update"', '"unused-in-cached-worker"'), encoding="utf-8"
+                )
                 await verify_context(playwright, executable, profile, api_base, root, restarted=True)
         assert POSTS == [
             "/api/v1/videos/generations/job-a/prepare-manual",

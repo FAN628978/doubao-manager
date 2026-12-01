@@ -2330,6 +2330,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             raise HTTPException(422, "全局定时设置无效")
         return await update_next_task_timer(payload, x_api_key)
 
+    @app.post("/api/v1/videos/generations/__processing_limit__{limit}/dispatch", include_in_schema=False)
+    async def update_limit_from_legacy_panel(limit: int, x_api_key: Optional[str] = Header(None)):
+        auth(x_api_key)
+        if limit < 0:
+            raise HTTPException(422, "并发数必须是非负整数")
+        return await update_processing_limit(ProcessingLimitSetting(processing_limit=limit))
+
     @app.post("/api/v1/videos/generations/{jobid}/dispatch", tags=["Doubao Web Video"])
     async def dispatch_job(jobid: str, x_api_key: Optional[str] = Header(None)):
         """把待处理任务放行进入调度队列，保留任务既定的执行方式。"""

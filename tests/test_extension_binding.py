@@ -198,6 +198,21 @@ def test_extension_actions_call_existing_task_apis():
     assert '`__exhaust_quota__${task.job_id}`' in content
 
 
+def test_cached_worker_can_save_processing_limit(tmp_path, monkeypatch):
+    bridge = build_bridge(tmp_path, monkeypatch)
+    monkeypatch.setenv("DOUBAO_LOCAL_API_KEY", "limit-test")
+    headers = {"X-API-Key": "limit-test"}
+    prefix = "/api/v1/videos/generations/__processing_limit__"
+    with TestClient(bridge) as client:
+        assert client.post(prefix + "6/dispatch").status_code == 401
+        for value in (6, 0):
+            result = client.post(f"{prefix}{value}/dispatch", headers=headers)
+            assert result.json()["processing_limit"] == value
+            assert client.get("/api/settings/processing-limit").json() == result.json()
+        assert client.post(prefix + "-1/dispatch", headers=headers).status_code == 422
+        assert client.get("/api/settings/processing-limit").json()["processing_limit"] == 0
+
+
 def test_cached_worker_can_save_shared_timer(tmp_path, monkeypatch):
     bridge = build_bridge(tmp_path, monkeypatch)
     monkeypatch.setenv("DOUBAO_LOCAL_API_KEY", "timer-test")
