@@ -1172,11 +1172,8 @@ async def prepare_job(job_id: str):
                      and conn.execute("SELECT 1 FROM video_web_jobs WHERE job_id=?", (job_id,)).fetchone())
     if automated:
         raise HTTPException(status_code=409, detail="网页生成任务由专用状态机管理，请使用“多模式网页生成”或“复查归档”，不能执行人工准备")
-    account_id = row["account_id"]
-    if not account_id:
-        # 待处理任务不分配账号：人工准备时同样是“进入处理前”才挑账号。
-        assign = getattr(app.state, "video_assign_account_for", None)
-        account_id = assign(row["id"]) if assign else None
+    assign = getattr(app.state, "video_assign_account_for", None)
+    account_id = assign(row["id"]) if assign else row["account_id"]
     if not account_id:
         raise HTTPException(status_code=400, detail="请先为任务选择一个账号档案（或在开始前由系统自动分配）")
     account = get_account(account_id)

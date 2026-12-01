@@ -1248,6 +1248,48 @@ def test_automatic_queue_never_binds_or_reserves_busy_accounts(bridge, occupied_
 
 
 @pytest.mark.parametrize("manual_selection", [False, True])
+def test_failed_task_tab_blocks_new_jobs_until_closed(bridge, monkeypatch, manual_selection):
+    monkeypatch.setenv("DOUBAO_QUEUE_TICK_SECONDS", "1")
+    bridge["failures"]["remaining"] = 1
+    with bridge["client"] as client:
+        _set_auto_dispatch(client, False)
+        earlier = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_1", "prompt": "保留失败现场", "duration": 4,
+            "submit_mode": "manual",
+        }).json()
+        original = f"/api/v1/videos/generations/{earlier['id']}"
+        client.post(original + "/prepare-manual").raise_for_status()
+        assert _wait_status(client, earlier["id"], {"needs_review"})["status"] == "needs_review"
+        client.post(original + "/mark-failed?confirm_failed=true").raise_for_status()
+        assert not bridge["failure_pages"][0].is_closed()
+        job = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_1" if manual_selection else None,
+            "prompt": "等待账号释放", "duration": 4, "auto_start": True,
+        }).json()
+        assert job["status"] == "queued"
+        assert bridge["started"] == ["manual"]
+        assert client.get("/api/settings/processing-limit").json()["active_processing"] == 0
+        assert client.get(f"/api/v1/videos/generations/{job['id']}").json()["status"] == "queued"
+
+        with application.db() as conn:
+            conn.execute("INSERT INTO accounts(id,name,note,profile_dir,created_at) "
+                         "VALUES('account_2','空闲账号','','p2','2026-01-02')")
+        parallel = client.post("/api/v1/videos/generations", json={
+            "prompt": "另一账号继续执行", "duration": 4, "auto_start": True,
+        }).json()
+        assert _wait_status(client, parallel["id"], set(web_api.ACTIVE))["account_id"] == "account_2"
+
+        client.portal.call(bridge["failure_pages"][0].close)
+        if not manual_selection:
+            with application.db() as conn:
+                conn.execute("UPDATE video_web_jobs SET next_retry_at='' WHERE job_id=?", (job["id"],))
+            assert client.portal.call(client.app.state.video_redispatch) == 1
+        resumed = _wait_status(client, job["id"], set(web_api.ACTIVE))
+        assert resumed["account_id"] == "account_1"
+        assert bridge["execution_accounts"] == ["account_1", "account_2", "account_1"]
+
+
+@pytest.mark.parametrize("manual_selection", [False, True])
 def test_resume_releases_only_old_automatic_queue_bindings(bridge, manual_selection):
     with bridge["session"]() as client:
         _set_mode(client, "auto")

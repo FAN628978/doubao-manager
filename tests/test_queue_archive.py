@@ -145,7 +145,7 @@ def test_account_is_allocated_only_when_job_enters_processing(tmp_path, monkeypa
 
     with TestClient(bridge) as client:
         first = client.post("/api/v1/videos/generations", json={
-            "prompt": "自动任务一", "duration": 4, "submit_mode": "auto",
+            "prompt": "自动任务一", "duration": 4, "submit_mode": "auto", "auto_start": True,
         }).json()
         # 自动任务的分配发生在“开始执行”阶段，不发生在建单阶段：账号此刻要么还没分配，
         # 要么已经分配给正在处理的它（绝不可能是别的账号）。
@@ -165,7 +165,7 @@ def test_account_is_allocated_only_when_job_enters_processing(tmp_path, monkeypa
 
         # 第二个任务仍在待处理：它还没有账号，也没有预占额度。
         second = client.post("/api/v1/videos/generations", json={
-            "prompt": "自动任务二", "duration": 4, "submit_mode": "auto",
+            "prompt": "自动任务二", "duration": 4, "submit_mode": "auto", "auto_start": True,
         }).json()
         second_state = client.get(f"/api/v1/videos/generations/{second['id']}").json()
         assert second_state["status"] == "queued", second_state

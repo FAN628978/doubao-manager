@@ -114,8 +114,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     # 每个任务从开始执行起就绑定自己的网页句柄。人工发送、异常复查和关联下载
     # 都优先复用该任务实际执行的标签页，避免按账号的最后一个页面猜测。
     prepared_pages: dict[str, object] = {}
-    # Detached tabs from automatic retries still keep their original window open.
-    previous_attempt_pages: dict[str, list[object]] = {}
+    # Tabs retained from earlier attempts or replaced bindings still belong to their task.
+    previous_attempt_pages: dict[str, list[tuple[str, object]]] = {}
     app.state.video_pending = pending
     app.state.video_prepared_pages = prepared_pages
     # Fire-and-forget tail work (H3 delivery, idle close) must outlive the worker
@@ -169,26 +169,30 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     return True
             except Exception:
                 continue
-        for other_jobid, page in list(prepared_pages.items()):
-            if other_jobid == ignore_jobid:
-                continue
-            try:
-                if get_job(other_jobid)["account_id"] != account_id:
-                    continue
-                if not page.is_closed():
-                    return True
-            except Exception:
-                continue
-        return False
+        return account_id in accounts_with_open_task_pages(ignore_jobid)
 
-    def has_previous_attempt_pages(account_id: str) -> bool:
-        pages = [page for page in previous_attempt_pages.get(account_id, [])
+    def accounts_with_open_task_pages(ignore_jobid: str) -> set[str]:
+        accounts = {account_id for account_id in list(previous_attempt_pages)
+                    if has_previous_attempt_pages(account_id, ignore_jobid)}
+        open_jobs = [jobid for jobid, page in prepared_pages.items()
+                     if jobid != ignore_jobid and not page.is_closed()]
+        if open_jobs:
+            placeholders = ",".join("?" for _ in open_jobs)
+            with db() as c:
+                accounts.update(row["account_id"] for row in c.execute(
+                    f"SELECT DISTINCT account_id FROM jobs WHERE id IN ({placeholders}) "
+                    "AND account_id IS NOT NULL", open_jobs,
+                ))
+        return accounts
+
+    def has_previous_attempt_pages(account_id: str, ignore_jobid: str = "") -> bool:
+        pages = [(jobid, page) for jobid, page in previous_attempt_pages.get(account_id, [])
                  if not page.is_closed()]
         if pages:
             previous_attempt_pages[account_id] = pages
         else:
             previous_attempt_pages.pop(account_id, None)
-        return bool(pages)
+        return any(jobid != ignore_jobid for jobid, _ in pages)
 
     async def close_account_after_idle(account_id: str, ignore_jobid: str) -> None:
         try:
@@ -278,6 +282,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             await page.evaluate(script)
         except Exception:
             pass
+        previous = prepared_pages.get(jobid)
+        if previous is not None and previous is not page and not previous.is_closed():
+            account_id = get_job(jobid)["account_id"]
+            if account_id:
+                retained = previous_attempt_pages.setdefault(account_id, [])
+                retained[:] = [(owner, tab) for owner, tab in retained if tab is not page and tab is not previous]
+                retained.append((jobid, previous))
         prepared_pages[jobid] = page
         return token
 
@@ -485,18 +496,26 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             return not row or row["status"] != "queued" or row["account_id"] != account_id
 
         async with account_condition:
-            await account_condition.wait_for(
-                lambda: selection_changed() or not account_slot_is_busy(account_id, jobid)
-            )
-            if selection_changed():
-                return False
+            while True:
+                if selection_changed():
+                    return False
+                if account_slot_is_busy(account_id, jobid):
+                    await account_condition.wait()
+                    continue
+                if account_id not in accounts_with_open_task_pages(jobid):
+                    break
+                # A tab can be closed directly in Chrome without a task status change.
+                try:
+                    await asyncio.wait_for(account_condition.wait(), queue_retry_interval_seconds())
+                except asyncio.TimeoutError:
+                    pass
             account_owners.setdefault(account_id, set()).add(jobid)
             return True
 
     async def try_acquire_account_slot(jobid: str, account_id: str) -> bool:
         """Claim an idle account without waiting while holding a processing slot."""
         async with account_condition:
-            if account_slot_is_busy(account_id, jobid):
+            if account_slot_is_busy(account_id, jobid) or account_id in accounts_with_open_task_pages(jobid):
                 return False
             account_owners.setdefault(account_id, set()).add(jobid)
             return True
@@ -1581,7 +1600,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 raise HTTPException(404, "确认语预设不存在")
         return {"ok": True, "id": preset_id}
 
-    def auto_select_account(excluded_account_id: str = "") -> str:
+    def auto_select_account(jobid: str, excluded_account_id: str = "") -> str:
         """Choose the idle account with the greatest remaining quota, even if insufficient."""
         with db() as c:
             rows = c.execute("SELECT * FROM accounts WHERE archived=0 ORDER BY created_at ASC").fetchall()
@@ -1592,7 +1611,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             raise HTTPException(409, "所有账号均已暂停使用，请先恢复至少一个账号")
         # A queued account selection is not ownership. Count actual account locks
         # and persisted processing/review tasks, including after a service restart.
-        busy = set(account_owners)
+        busy = set(account_owners) | accounts_with_open_task_pages(jobid)
         with db() as c:
             placeholders = ",".join("?" for _ in account_holding_statuses)
             busy.update(row["account_id"] for row in c.execute(
@@ -1613,7 +1632,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             return candidates[0][0]
         if excluded_account_id:
             raise HTTPException(409, "本任务已排除原账号，暂无其他可用的空闲账号")
-        raise HTTPException(409, "暂无可用账号，正在处理、等待人工复查或已手动清理额度的账号不参与自动分配")
+        raise HTTPException(409, "暂无可用账号，正在处理、等待人工复查、留有其他任务标签页或已手动清理额度的账号不参与自动分配")
 
     # 供普通（非网页生成）任务在进入处理前分配账号：只需要时长即可挑账号并预占额度。
     def assign_account_for_job(jobid: str) -> Optional[str]:
@@ -1622,10 +1641,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             if not row:
                 raise HTTPException(404, "分镜任务不存在")
             if row["account_id"]:
+                if (account_slot_is_busy(row["account_id"], jobid)
+                        or row["account_id"] in accounts_with_open_task_pages(jobid)):
+                    raise HTTPException(409, "该账号仍被其他任务占用，请等待任务和标签页释放后再准备")
                 return row["account_id"]
             if row["status"] not in ("queued", "ready"):
                 return None
-        account_id = auto_select_account()
+        account_id = auto_select_account(jobid)
         with db() as c:
             c.execute("UPDATE jobs SET account_id=?,updated_at=? WHERE id=?", (account_id, ts(), jobid))
             c.execute("INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
@@ -1726,7 +1748,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             row = c.execute(
                 "SELECT excluded_account_id FROM video_web_jobs WHERE job_id=?", (jobid,),
             ).fetchone()
-        return auto_select_account((row["excluded_account_id"] or "") if row else "")
+        return auto_select_account(jobid, (row["excluded_account_id"] or "") if row else "")
 
     # ---- 待处理任务的账号：建单不分配，进入处理前才分配 ----
 
@@ -2524,7 +2546,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 context = existing_browser(previous_account_id) if existing_browser else None
                 pages = [old] if old is not None else list(getattr(context, "pages", ()))
                 if pages:
-                    previous_attempt_pages.setdefault(previous_account_id, []).extend(pages)
+                    previous_attempt_pages.setdefault(previous_account_id, []).extend(
+                        (jobid, page) for page in pages
+                    )
             return req
         if old is not None:
             try:
