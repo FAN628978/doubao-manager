@@ -12,6 +12,7 @@
     chrome.runtime.sendMessage({type: "settings.get"}, () => void chrome.runtime.lastError);
 
     let bindingToken = "";
+    let taskZoomApplied = false;
     let resolving = false;
     const send = message => new Promise(resolve => {
       chrome.runtime.sendMessage(message, response => resolve(
@@ -29,6 +30,10 @@
       bindingToken = token;
       resolving = true;
       try {
+        if (!taskZoomApplied) {
+          const result = await send({type: "task.applyZoom"});
+          taskZoomApplied = Boolean(result?.ok);
+        }
         const response = await send({type: "task.resolve", bindingToken});
         if (pageToken() !== token) return;
         if (!response?.ok) throw new Error(response?.error || "无法读取任务状态");

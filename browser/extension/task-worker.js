@@ -43,6 +43,11 @@ const handlers = {
     await chrome.runtime.openOptionsPage();
     return {opened: true};
   },
+  async "task.applyZoom"(_message, sender) {
+    const tabId = sender.tab.id;
+    await chrome.tabs.setZoomSettings(tabId, {mode: "automatic", scope: "per-tab"});
+    await chrome.tabs.setZoom(tabId, 0.75);
+  },
   async "task.resolve"(message) {
     return localApi(`/api/v1/extension/tasks/resolve?binding_token=${encodeURIComponent(message.bindingToken || "")}`);
   },
@@ -55,10 +60,10 @@ const handlers = {
   }
 };
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const handler = handlers[message?.type];
   if (!handler) return false;
-  Promise.resolve(handler(message))
+  Promise.resolve(handler(message, sender))
     .then(data => sendResponse({ok: true, data}))
     .catch(error => sendResponse({ok: false, error: error.message || String(error)}));
   return true;
