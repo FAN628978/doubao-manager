@@ -23,7 +23,6 @@ from .config import (
     CLEAN_MEDIA_MARK,
     CONFIRM_ANSWER,
     CONFIRM_ASK,
-    CONFIRM_LABELS,
     CREATION_VIDEO_SETTINGS,
     CREATION_VIDEO_TAB,
     DAILY_QUOTA_EXHAUSTED,
@@ -44,6 +43,7 @@ from .config import (
     SETTINGS_PANEL,
     SETTINGS_TEXT,
     SIDEBAR_FAILED,
+    STORYBOARD_REQUEST,
     SUBMIT_SELECTORS,
     SUBMISSION_STEP_SECONDS,
     CONFIRMATION_DELAY_SECONDS,
@@ -592,7 +592,10 @@ async def read_state(page):
       for (const a of document.querySelectorAll('a[href]')) {
         if (/\.(mp4|webm)(\?|$)/i.test(a.href) && !videoUrls.includes(a.href)) videoUrls.push(a.href);
       }
-      const messages = Array.from(document.querySelectorAll(cfg.messageSel));
+      const sentRow = '[data-testid="send_message"]';
+      const messages = Array.from(document.querySelectorAll(cfg.messageSel)).filter(
+        message => message.getClientRects().length && !message.closest(sentRow) &&
+          !message.parentElement?.closest(cfg.messageSel));
       const fallback = document.getElementById('message');
       if (!messages.length && fallback) messages.push(fallback);
       const last = messages.at(-1) || null;
@@ -602,10 +605,8 @@ async def read_state(page):
       if (result) cards += result.querySelectorAll('video').length;
       const text = (document.body?.innerText || '').slice(-5500);
       const scope = lastText || text.slice(-1500);
-      const sentRow = '[data-testid="send_message"]';
       const hasQuotaNotice = value => (value || '').replace(/\s+/g, '').includes(cfg.dailyQuotaNotice);
-      const latestReply = messages.findLast(message => message.getClientRects().length && !message.closest(sentRow));
-      const dailyQuotaExhausted = hasQuotaNotice(latestReply?.innerText) ||
+      const dailyQuotaExhausted = hasQuotaNotice(last?.innerText) ||
         (hasQuotaNotice(text) && (
           Array.from(document.querySelectorAll('[role="alert"],[role="status"],[role="dialog"],[aria-modal="true"]'))
             .some(notice => notice.getClientRects().length &&
@@ -615,6 +616,10 @@ async def read_state(page):
       return {videoUrls, videoUrl: videoUrls.at(-1) || null, url: location.href, text,
         messageCount: messages.length, lastMessageText: lastText.slice(-2000), videoCards: cards, dailyQuotaExhausted,
         awaitingConfirm: new RegExp(cfg.confirmAsk).test(scope) && !cards,
+        asksToStartVideo: /确认后[，,]?我再开始生成视频/.test(lastText.replace(/\s+/g, '')),
+        replyStreaming: !!document.querySelector('[data-testid="chat_input_stop_button"],button[aria-label="停止回答"]')?.getClientRects().length,
+        completedLast: /生成完成|视频已生成|生成成功|视频生成好了|completed/i.test(lastText) ||
+                       !!document.querySelector('[data-generation-status="completed"]'),
         generationStarted: new RegExp(cfg.started).test(scope),
         failed: /生成失败|任务失败/.test(scope),
         running: /生成中|正在生成|排队中|处理中|generating|processing/i.test(text) ||
@@ -679,28 +684,6 @@ def prompts_equivalent(filled: str, expected: str) -> bool:
     """
     norm = lambda s: re.sub(r"\n+", "\n", s.replace("\r\n", "\n").replace("\r", "\n")).strip()
     return norm(filled) == norm(expected)
-
-
-async def confirm_pending_generation(page, confirmation_text: str):
-    """Push the generation past Doubao's "确认后我再开始生成视频" gate.
-
-    An explicit confirm control inside the trailing assistant message wins; otherwise
-    answer in the composer. Callers own the resend budget - this clicks or types once.
-    """
-    message = page.locator(ASSISTANT_MESSAGE).last
-    try:
-        if await message.count():
-            for label in CONFIRM_LABELS:
-                control = message.locator("button, [role='button']").filter(has_text=label)
-                if await control.count() and await control.first.is_visible():
-                    await control.first.click()
-                    return f"button:{label}"
-    except Exception:
-        pass
-    if not confirmation_text.strip():
-        raise ReviewNeeded("CONFIRMATION_PRESET_MISSING", "默认确认语为空，未发送确认消息")
-    await send_composer_text(page, confirmation_text)
-    return f"composer:{confirmation_text}"
 
 
 async def detail_panel_mounted(page) -> bool:
@@ -1036,7 +1019,7 @@ async def wait_confirm_send(page, before, baseline_cards, timeout_seconds):
             return "sent", state
         if (int(state.get("messageCount") or 0) > before_count
                 or (state.get("url") or "") != before_url
-                or not state.get("awaitingConfirm")
+                or (before.get("awaitingConfirm") and not state.get("awaitingConfirm"))
                 or state.get("generationStarted")
                 or state.get("runningLast")
                 or int(state.get("videoCards") or 0) > baseline_cards):
@@ -1044,6 +1027,17 @@ async def wait_confirm_send(page, before, baseline_cards, timeout_seconds):
         if asyncio.get_running_loop().time() >= deadline:
             return "not_sent", state
         await page.wait_for_timeout(250)
+
+
+def has_new_idle_reply(state, initial):
+    if (state.get("replyStreaming") or state.get("runningLast") or state.get("completedLast")
+            or int(state.get("videoCards") or 0) > int(initial.get("videoCards") or 0)):
+        return False
+    reply = (state.get("lastMessageText") or "").strip()
+    count = state.get("messageCount", 0)
+    previous_count = initial.get("messageCount", 0)
+    return bool(reply) and (count > previous_count or (
+        count == previous_count and reply != (initial.get("lastMessageText") or "").strip()))
 
 
 async def wait_for_result(page, initial, target, on_status, confirmation_text: str,
@@ -1054,10 +1048,16 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
     deadline = started_at + timeout_seconds
     confirm_not_before = (submitted_at if submitted_at is not None else started_at) + CONFIRMATION_DELAY_SECONDS
     stable, confirmation_answered = 0, False
+    storyboard_sent = False
+    checked_send_delay = False
     confirmation_probe_index = 0
     while asyncio.get_running_loop().time() < deadline:
         s = await read_state(page)
+        if await dismiss_blocking_dialogs(page):
+            s = await read_state(page)
         t = s["text"]
+        if re.search(r"登录后才能|请先登录|扫码登录", t):
+            raise ReviewNeeded("LOGIN_REQUIRED", "请在浏览器内人工登录")
         if re.search(r"人机验证|安全验证|验证码|captcha", t, re.I):
             raise ReviewNeeded("VERIFICATION_REQUIRED", "页面要求人工验证")
         if int(s.get("videoCards") or 0) <= baseline_cards:
@@ -1066,31 +1066,29 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
             raise ReviewNeeded("ACCOUNT_LIMIT", "账号额度不足，不自动换号")
         if s["failed"]:
             raise ReviewNeeded("GENERATION_FAILED", "网页显示生成失败")
-        if await dismiss_blocking_dialogs(page):
-            s = await read_state(page)
-        if s["awaitingConfirm"] and not confirmation_answered:
-            # Answering costs quota. Send exactly one confirmation; if the trailing
-            # message keeps its old confirmation text (Doubao updates it in place while
-            # generation starts), never answer it a second time.
-            delay = await automatic_step_delay(not_before=confirm_not_before)
-            if delay:
-                s = await read_state(page)
-                if not s["awaitingConfirm"] or s["failed"] or s.get("dailyQuotaExhausted"):
+        asks_to_start = s.get("asksToStartVideo", False)
+        if (not confirmation_answered and has_new_idle_reply(s, initial)
+                and (asks_to_start or (not storyboard_sent and not s.get("generationStarted")))):
+            if not checked_send_delay:
+                checked_send_delay = True
+                if await automatic_step_delay(not_before=confirm_not_before):
                     continue
-            confirmation_answered = True
-            await on_status("confirming", "豆包要求确认生成参数，正在发送确认语")
-            how = await confirm_pending_generation(page, confirmation_text)
+            if asks_to_start:
+                label, message = "确认语", confirmation_text
+                if not message.strip():
+                    raise ReviewNeeded("CONFIRMATION_PRESET_MISSING", "默认确认语为空，未发送确认消息")
+                confirmation_answered = True
+            else:
+                label, message = "分镜指令", STORYBOARD_REQUEST
+                storyboard_sent = True
+            await on_status("confirming", f"正在发送{label}：{message}")
+            await send_composer_text(page, message)
             verdict, confirmed_state = await wait_confirm_send(
                 page, s, baseline_cards, float(os.getenv("DOUBAO_CONFIRM_SEND_GRACE", "10")))
             check_daily_video_quota(confirmed_state)
             if verdict == "not_sent":
-                raise ReviewNeeded("CONFIRM_NOT_SENT", "确认生成的消息没有发出去；未消耗额度，需人工核对页面")
-            await on_status("generating", f"确认语已发送，等待豆包生成（将消耗额度）：{how}")
-            await page.wait_for_timeout(
-                confirmation_result_poll_interval(confirmation_probe_index) * 1000
-            )
-            confirmation_probe_index += 1
-            continue
+                raise ReviewNeeded("CONFIRM_NOT_SENT", f"{label}没有发出去，需人工核对页面")
+            await on_status("generating", f"{label}已发送，等待豆包回复或生成视频")
         # Never attribute an older card to this generation: only a card count above the
         # pre-submit baseline, seen stable across two polls, counts as this job's result.
         # Busy-ness is read from the trailing message only - the chat history keeps

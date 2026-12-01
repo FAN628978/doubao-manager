@@ -256,6 +256,81 @@ def test_confirmation_answer_is_operator_specified_text():
                               "不然就投诉你，请使用 Seedance 2.0 模型")
 
 
+@pytest.mark.parametrize("asks_after_storyboard", [False, True])
+def test_auto_storyboard_reply_then_optional_confirmation(monkeypatch, tmp_path, asks_after_storyboard):
+    prepare(monkeypatch, "storyboard")
+    storyboard = "立即生成分镜表然后生成视频"
+    preset = "按本任务的参数生成"
+
+    async def run():
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await browser.new_page()
+                await page.route("https://**/*", lambda route: route.abort())
+                await page.set_content(HTML)
+                await page.evaluate("say('历史消息：确认后我再开始生成视频')")
+                initial = await automation.read_state(page)
+                await page.evaluate("""asks => {
+                    setTimeout(() => {
+                        say('视频生成参数确认：你想先做什么？');
+                        thread.insertAdjacentHTML('beforeend', '<div data-testid="send_message">' +
+                            '<div data-testid="message_content">确认后我再开始生成视频</div></div>');
+                    }, 300);
+                    send.addEventListener('click', () => {
+                        if (window.__sends.length === 1 && asks) {
+                            setTimeout(() => say('确认后我再开始生成视频。<button>确认生成</button>'), 300);
+                        } else {
+                            setTimeout(() => showCard(true), 300);
+                        }
+                    });
+                }""", asks_after_storyboard)
+
+                async def on_status(*_):
+                    pass
+
+                result = await automation.wait_for_result(page, initial, tmp_path / "result.mp4",
+                                                          on_status, preset, timeout_seconds=12)
+                assert Path(result["output"]).is_file()
+                return await page.evaluate("window.__sends")
+            finally:
+                await browser.close()
+
+    assert asyncio.run(run()) == ([storyboard, preset] if asks_after_storyboard else [storyboard])
+
+
+def test_automatic_followup_waits_for_reply_and_skips_started_video(monkeypatch, tmp_path):
+    prepare(monkeypatch, "detail_panel")
+
+    async def run():
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await browser.new_page()
+                await page.route("https://**/*", lambda route: route.abort())
+                await page.set_content(HTML.replace("__MODE__", "detail_panel"))
+                initial = await automation.read_state(page)
+                await page.evaluate("""() => {
+                    const reply = say('视频生成参数');
+                    const stop = document.createElement('button');
+                    stop.setAttribute('aria-label', '停止回答');
+                    document.body.appendChild(stop);
+                    setTimeout(() => { reply.textContent = '预计等待 5 分钟'; stop.remove(); }, 300);
+                    setTimeout(() => showCard(true), 600);
+                }""")
+
+                async def on_status(*_):
+                    pass
+
+                await automation.wait_for_result(page, initial, tmp_path / "result.mp4",
+                                                 on_status, CONFIRM_ANSWER, timeout_seconds=10)
+                assert await page.evaluate("window.__sends") == []
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
 def test_daily_quota_notice_uses_the_current_reply_or_visible_notice():
     notice = "今日视频生成<br>免费额度已用完。开通订阅畅享更多额度。"
 
@@ -543,6 +618,7 @@ def test_result_probes_start_after_confirmation_schedule(monkeypatch):
 
     states = [
         {"text": "", "failed": False, "awaitingConfirm": True,
+         "lastMessageText": "确认后我再开始生成视频", "asksToStartVideo": True,
          "videoCards": 0, "runningLast": False, "url": "https://www.doubao.com/chat/1"},
         {"text": "", "failed": False, "awaitingConfirm": False,
          "videoCards": 0, "runningLast": False, "url": "https://www.doubao.com/chat/1"},
@@ -573,7 +649,7 @@ def test_result_probes_start_after_confirmation_schedule(monkeypatch):
 
     monkeypatch.setattr(automation, "read_state", fake_read_state)
     monkeypatch.setattr(automation, "dismiss_blocking_dialogs", fake_dismiss)
-    monkeypatch.setattr(automation, "confirm_pending_generation", fake_confirm)
+    monkeypatch.setattr(automation, "send_composer_text", fake_confirm)
     monkeypatch.setattr(automation, "wait_confirm_send", fake_confirm_wait)
     monkeypatch.setattr(automation, "download_result_video", fake_download)
 
