@@ -304,6 +304,30 @@ def test_shared_timer_dispatches_one_per_period_without_panels(bridge):
             loop.cancel()
 
 
+@pytest.mark.parametrize("keep_account", [True, False])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_restart_refreshes_only_an_enabled_shared_timer(bridge, keep_account, enabled):
+    path = "/api/settings/next-task-timer"
+    with bridge["client"] as client:
+        job = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_1", "prompt": "重跑后重新计时", "auto_start": False,
+        }).json()
+        before = client.patch(path, json={"enabled": enabled, "interval_seconds": 90}).json()
+        restarted_at = int(time.time() * 1000)
+        response = client.post(f"/api/v1/videos/generations/{job['id']}/restart-auto",
+                               params={"keep_account": keep_account})
+        assert response.status_code == 200, response.text
+        timer = client.get(path).json()
+        if enabled:
+            assert timer["revision"] == before["revision"] + 1
+            assert restarted_at + 90_000 <= timer["deadline_ms"] <= int(time.time() * 1000) + 90_000
+        else:
+            assert timer == before
+        rejected = client.post("/api/v1/videos/generations/missing/restart-auto")
+        assert rejected.status_code == 404
+        assert client.get(path).json() == timer
+
+
 def test_global_timer_skips_full_processing_queue(bridge, tmp_path):
     path = "/api/settings/next-task-timer"
     with application.db() as conn:
@@ -465,7 +489,8 @@ def test_next_button_promotes_auto_dispatched_workers_at_full_limit(bridge, tmp_
         assert bridge["execution_accounts"] == ["account_1", "account_2", "account_3"]
 
 
-def test_dispatch_next_waits_for_same_account_then_bypasses_limit(bridge, tmp_path):
+@pytest.mark.parametrize("action", ["dispatch-next", "restart-same-account"])
+def test_manual_dispatch_waits_for_same_account_then_bypasses_limit(bridge, tmp_path, action):
     with application.db() as conn:
         conn.execute(
             "INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
@@ -482,9 +507,17 @@ def test_dispatch_next_waits_for_same_account_then_bypasses_limit(bridge, tmp_pa
         waiting = client.post("/api/v1/videos/generations", json={
             "account_id": "account_1", "prompt": "同账号等待",
         }).json()
-        assert client.post(
-            f"/api/v1/videos/generations/{current['id']}/dispatch-next"
-        ).json()["job_id"] == waiting["id"]
+
+        def dispatch(job):
+            if action == "dispatch-next":
+                response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next")
+                assert response.json()["job_id"] == job["id"]
+            else:
+                response = client.post(f"/api/v1/videos/generations/{job['id']}/restart-auto?keep_account=true")
+                assert response.json()["id"] == job["id"]
+            assert response.status_code == 200, response.text
+
+        dispatch(waiting)
         assert client.get(
             f"/api/v1/videos/generations/{waiting['id']}"
         ).json()["status"] == "queued"
@@ -492,9 +525,7 @@ def test_dispatch_next_waits_for_same_account_then_bypasses_limit(bridge, tmp_pa
         other = client.post("/api/v1/videos/generations", json={
             "account_id": "account_2", "prompt": "另一账号手动超出上限",
         }).json()
-        assert client.post(
-            f"/api/v1/videos/generations/{current['id']}/dispatch-next"
-        ).json()["job_id"] == other["id"]
+        dispatch(other)
         assert _wait_status(client, other["id"], set(web_api.ACTIVE))["status"] in web_api.ACTIVE
         assert client.post(
             f"/api/v1/videos/generations/{current['id']}/cancel?confirm_cancel=true"
@@ -785,6 +816,8 @@ def test_worker_exception_reselects_largest_quota_account_and_restarts_once(brid
             "/api/settings/auto-switch-on-exception",
             json={"auto_switch_on_exception": True},
         )
+        timer_path = "/api/settings/next-task-timer"
+        timer_before = client.get(timer_path).json()
         created = client.post(
             "/api/v1/videos/generations",
             json={"prompt": "异常后换号", "duration": 4, "auto_start": True},
@@ -793,6 +826,7 @@ def test_worker_exception_reselects_largest_quota_account_and_restarts_once(brid
 
         state = _wait_status(client, created.json()["id"], {"downloaded"})
 
+        assert client.get(timer_path).json()["revision"] == timer_before["revision"] + 1
         assert bridge["execution_accounts"][:2] == ["account_1", "account_1"]
         assert bridge["started"][:2] == ["auto", "auto"]
         assert state["account_id"] == "account_1"

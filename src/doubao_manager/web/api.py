@@ -643,6 +643,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(timer),),
             )
 
+    @asynccontextmanager
+    async def dispatch_and_refresh_timer():
+        async with next_dispatch_lock:
+            yield
+            timer = next_task_timer()
+            if timer["enabled"]:
+                restart_timer_period(timer)
+                timer_changed.set()
+
     @app.get("/api/settings/next-task-timer", tags=["Local Settings"])
     async def get_next_task_timer():
         ensure_schema()
@@ -2189,7 +2198,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "reason": "当前任务尚未分配账号" if not account_id else (
                 "任务已下载完成" if item["status"] == "downloaded" else ""
             ),
-            "confirm": "停止当前任务的旧执行，使用本账号按原参数重新提交。",
+            "confirm": "停止当前任务的旧执行，使用本账号按原参数重新提交。可超出全局并发上限，账号被其他任务占用时仍需等待。",
         }, {
             "key": "next_task",
             "label": "下一个任务",
@@ -2389,16 +2398,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     async def dispatch_next_job(jobid: str, x_api_key: Optional[str] = Header(None)):
         """Manually start or promote the oldest queued task beyond the processing limit."""
         auth(x_api_key); ensure_schema(); detail(jobid)
-        async with next_dispatch_lock:
+        async with dispatch_and_refresh_timer():
             next_task = next_pending_task(jobid)
             if next_task is None:
                 raise HTTPException(409, "待处理队列中没有可手动放行的任务")
-            result = await dispatch_selected_task(next_task, bypass_processing_limit=True)
-            timer = next_task_timer()
-            if timer["enabled"]:
-                restart_timer_period(timer)
-                timer_changed.set()
-            return result
+            return await dispatch_selected_task(next_task, bypass_processing_limit=True)
 
     async def dispatch_selected_task(next_task: dict, *, bypass_processing_limit: bool):
         next_jobid = next_task["id"]
@@ -2594,7 +2598,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ):
                 try:
                     clear_job_account_quota(jobid)
-                    await restart_with_new_account(jobid, account_id)
+                    async with dispatch_and_refresh_timer():
+                        await restart_with_new_account(jobid, account_id)
                 except Exception as exc:
                     logger.exception("Could not clear quota and restart job %s", jobid)
                     with db() as c:
@@ -2613,31 +2618,31 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             idle_close = idle_close_tasks.pop(previous_account_id, None)
             if idle_close is not None and not idle_close.done():
                 idle_close.cancel()
-            req = await reset_generation(
-                jobid, rematch_account=True, keep_previous_page=True
-            )
-            req.submit_mode = "auto"
-            with db() as c:
-                c.execute(
-                    "UPDATE video_web_jobs SET submit_mode='auto' WHERE job_id=?",
-                    (jobid,),
+            async with dispatch_and_refresh_timer():
+                req = await reset_generation(
+                    jobid, rematch_account=True, keep_previous_page=True
                 )
-                c.execute(
-                    "INSERT INTO video_web_events(job_id,status,message,timestamp) "
-                    "VALUES(?,?,?,?)",
-                    (
-                        jobid,
-                        "queued",
-                        f"遇到异常 {error_code}，已自动换号并重新执行（本轮最多一次）",
-                        ts(),
-                    ),
+                req.submit_mode = "auto"
+                with db() as c:
+                    c.execute(
+                        "UPDATE video_web_jobs SET submit_mode='auto' WHERE job_id=?",
+                        (jobid,),
+                    )
+                    c.execute(
+                        "INSERT INTO video_web_events(job_id,status,message,timestamp) "
+                        "VALUES(?,?,?,?)",
+                        (
+                            jobid, "queued",
+                            f"遇到异常 {error_code}，已自动换号并重新执行（本轮最多一次）",
+                            ts(),
+                        ),
+                    )
+                start_worker(
+                    jobid,
+                    req,
+                    previous_account_id or avoid_account_for(jobid),
+                    auto_switch_allowed=False,
                 )
-            start_worker(
-                jobid,
-                req,
-                previous_account_id or avoid_account_for(jobid),
-                auto_switch_allowed=False,
-            )
         except Exception as exc:
             logger.exception("Automatic account switch failed for job %s", jobid)
             with db() as c:
@@ -2724,13 +2729,14 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 if pending.get(jobid) is task:
                     pending.pop(jobid, None)
 
-            if keep_account:
-                req = await reset_generation(
-                    jobid, allow_unfinished=True, restart_account_id=previous_account_id,
-                )
-                start_worker(jobid, req, force_automatic=True)
-            else:
-                await restart_with_new_account(jobid, previous_account_id)
+            async with dispatch_and_refresh_timer():
+                if keep_account:
+                    req = await reset_generation(
+                        jobid, allow_unfinished=True, restart_account_id=previous_account_id,
+                    )
+                    start_worker(jobid, req, force_automatic=True, bypass_processing_limit=True)
+                else:
+                    await restart_with_new_account(jobid, previous_account_id)
             return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/reset",tags=["Doubao Web Video"])
