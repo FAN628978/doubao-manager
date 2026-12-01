@@ -30,10 +30,37 @@
         <header><div><b>分镜任务</b><span data-role="status">正在识别当前任务…</span></div>
           <nav><button data-action="settings" title="扩展设置">⚙</button><button data-action="collapse" title="折叠">−</button><button data-action="close" title="关闭">×</button></nav>
         </header>
+        <form class="db-processing-limit" hidden>
+          <label for="processing-limit">全局并发数</label>
+          <input id="processing-limit" type="number" min="0" step="1" required aria-describedby="limit-hint">
+          <span id="limit-hint">0 不限</span><button type="submit">保存</button>
+        </form>
         <main data-role="content"><div class="db-panel-empty">正在连接本地管理服务…</div></main>
         <footer data-role="feedback">扩展不会影响后台自动任务</footer>
       </section>`;
     shadow.appendChild(root);
+    const limitForm = root.querySelector(".db-processing-limit");
+    const limitInput = limitForm.querySelector("input");
+    const limitSave = limitForm.querySelector("button");
+    let limitEdited = false;
+    limitInput.addEventListener("input", () => { limitEdited = true; });
+    limitForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (limitSave.disabled || !limitForm.reportValidity()) return;
+      const value = limitInput.valueAsNumber;
+      limitInput.disabled = limitSave.disabled = true;
+      try {
+        const result = await chrome.runtime.sendMessage({type: "processingLimit.update", value});
+        if (!result?.ok) throw new Error(result?.error || "请重新加载扩展后再保存并发数");
+        limitInput.value = String(result.data.processing_limit);
+        limitEdited = false;
+        feedback("全局并发数已保存");
+      } catch (error) {
+        feedback(error.message, true);
+      } finally {
+        limitInput.disabled = limitSave.disabled = false;
+      }
+    });
     const timer = document.createElement("span");
     timer.className = "db-next-timer";
     timer.innerHTML = `
@@ -146,10 +173,18 @@
         });
       });
     };
+    function feedback(message, failed = false) {
+      const footer = root.querySelector('[data-role="feedback"]');
+      footer.textContent = message;
+      footer.classList.toggle("is-error", failed);
+    }
     return {
       root,
+      feedback,
       setActionHandler(handler) { actionHandler = handler; },
       renderWaiting(message) {
+        limitForm.hidden = true;
+        limitEdited = false;
         currentJobId = "";
         renderSignature = "";
         root.classList.remove("is-loading");
@@ -157,6 +192,10 @@
         root.querySelector('[data-role="content"]').innerHTML = `<div class="db-panel-empty">${escapeHtml(message)}</div>`;
       },
       renderTask(task) {
+        limitForm.hidden = !Number.isInteger(task.processing_limit);
+        if (!limitForm.hidden && !limitEdited && !limitSave.disabled) {
+          limitInput.value = String(task.processing_limit);
+        }
         const signature = JSON.stringify(task);
         if (signature === renderSignature) return;
         currentJobId = task.job_id;
@@ -211,11 +250,6 @@
           : task.recall_state === "recalling"
             ? "正在原任务页面等待生成结果；完成后会自动下载归档…"
             : (task.last_action || "任务状态已同步"));
-      },
-      feedback(message, failed = false) {
-        const footer = root.querySelector('[data-role="feedback"]');
-        footer.textContent = message;
-        footer.classList.toggle("is-error", failed);
       }
     };
   }

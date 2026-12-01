@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,7 @@ TOKENS = {"token-a-" + "a" * 36: ("job-a", "账号 A"), "token-b-" + "b" * 36: (
 POSTS: list[str] = []
 EMPTY_QUEUE = threading.Event()
 TIMER = {"enabled": False, "interval_seconds": 60, "deadline_ms": 0, "revision": 0}
+LIMIT = {"processing_limit": 2}
 
 
 def payload(token: str) -> dict:
@@ -35,6 +36,7 @@ def payload(token: str) -> dict:
     return {
         "job_id": job_id, "next_task_job_id": "" if EMPTY_QUEUE.is_set() else "job-next",
         "next_task_timer": TIMER.copy(),
+        **LIMIT,
         "account_id": account, "account_name": account,
         "project_id": f"project-{job_id[-1]}", "episode_id": "ep01", "shot_id": "shot01",
         "task_name": f"分镜 {job_id}", "status": "awaiting_manual_send", "submit_mode": "manual",
@@ -82,6 +84,18 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"detail": "not found"}).encode()
             self.send_response(404)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_PUT(self):  # noqa: N802
+        assert self.path == "/api/settings/processing-limit"
+        value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["processing_limit"]
+        assert type(value) is int and value >= 0
+        LIMIT["processing_limit"] = value
+        body = json.dumps(LIMIT).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -165,6 +179,23 @@ async def verify_context(
         assert label in first_text
     if not restarted:
         await first.bring_to_front()
+        limit = first.get_by_role("spinbutton", name="全局并发数")
+        other_limit = second.get_by_role("spinbutton", name="全局并发数")
+        save = first.get_by_role("button", name="保存", exact=True)
+        await expect(limit).to_have_value("2")
+        await limit.fill("-1")
+        await save.click()
+        assert not await limit.evaluate("input => input.validity.valid")
+        assert LIMIT["processing_limit"] == 2
+        await limit.fill("4")
+        LIMIT["processing_limit"] = 3
+        await expect(other_limit).to_have_value("3", timeout=10000)
+        await expect(limit).to_have_value("4")
+        await save.click()
+        await expect(other_limit).to_have_value("4", timeout=10000)
+        await limit.fill("0")
+        await limit.press("Enter")
+        await expect(other_limit).to_have_value("0", timeout=10000)
         expected_posts = [
             "/api/v1/videos/generations/job-a/prepare-manual",
             "/api/v1/videos/generations/job-a/send?confirm_send=true",
@@ -219,6 +250,8 @@ async def verify_context(
         ).locator('[data-role="confirm"]').count() == 0
     if restarted:
         assert "job-a" in first_text
+        await first.get_by_role("button", name="任务", exact=True).click()
+        await expect(first.get_by_role("spinbutton", name="全局并发数")).to_have_value("0")
     await first.locator("#doubao-manager-extension-root").evaluate(
         "host => host.shadowRoot.querySelector('[data-action=close]').click()"
     )
@@ -278,7 +311,7 @@ async def check() -> None:
     finally:
         server.shutdown()
         server.server_close()
-    print("[OK] 全局倒计时跨任务同步、刷新恢复及原有面板验收通过")
+    print("[OK] 全局并发数与倒计时跨任务同步、刷新恢复及原有面板验收通过")
 
 
 if __name__ == "__main__":

@@ -46,7 +46,10 @@ footer.is-error { color: #fb7185; }
 .db-next-timer [role="switch"]:checked { background: #15803d; }
 .db-next-timer [role="switch"]:checked::before { transform: translateX(11px); }
 .db-next-timer [role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
-.db-next-timer [type="number"] { box-sizing: border-box; width: 55px; padding: 3px; border: 1px solid #475569; border-radius: 5px; color: #e2e8f0; background: #171d29; font: inherit; }
+.db-processing-limit:not([hidden]) { display: flex; align-items: center; gap: 7px; padding: 8px 14px; border-bottom: 1px solid rgba(148,163,184,.14); }
+.db-processing-limit span { font-size: 11px; color: #94a3b8; }
+.db-processing-limit button { margin-left: auto; padding: 4px 9px; border-radius: 5px; }
+.db-next-timer [type="number"], .db-processing-limit input { box-sizing: border-box; width: 55px; padding: 3px; border: 1px solid #475569; border-radius: 5px; color: #e2e8f0; background: #171d29; font: inherit; }
 .db-manual-control:disabled { cursor: not-allowed; opacity: .4; }
 .db-confirm-preset { display: grid; gap: 4px; padding: 2px 0; color: #64748b; font-size: 10px; }
 .db-confirm-preset select { width: 100%; min-width: 0; padding: 7px; border: 1px solid rgba(148,163,184,.16); border-radius: 7px; outline: none; color: #cbd5e1; background: #171d29; font: inherit; }
@@ -56,7 +59,7 @@ footer.is-error { color: #fb7185; }
 .db-task-events time { color: #64748b; font-size: 9px; } .db-task-events span { color: #b8c2d1; font-size: 11px; }
 .db-panel-opener { display: none; margin-left: auto; padding: 9px 12px; border-radius: 9px; background: #5b6cf9; color: white; box-shadow: 0 8px 20px rgba(79,70,229,.28); font-weight: 700; }
 .db-panel-opener:hover { background: #6878ff; box-shadow: 0 10px 26px rgba(79,70,229,.4); }
-.is-collapsed main, .is-collapsed aside, .is-collapsed footer { display: none; } .is-closed .db-panel-card { display: none; } .is-closed .db-panel-opener { display: block; }
+.is-collapsed .db-processing-limit, .is-collapsed main, .is-collapsed aside, .is-collapsed footer { display: none; } .is-closed .db-panel-card { display: none; } .is-closed .db-panel-opener { display: block; }
 
 @keyframes db-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {

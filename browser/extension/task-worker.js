@@ -21,6 +21,11 @@ const taskActions = {
 };
 
 const handlers = {
+  "processingLimit.update"(message) {
+    return localApi("/api/settings/processing-limit", {
+      method: "PUT", body: JSON.stringify({processing_limit: message.value})
+    });
+  },
   "timer.update"(message) {
     return localApi("/api/settings/next-task-timer", {
       method: "PATCH", body: JSON.stringify(message.patch)

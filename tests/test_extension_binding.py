@@ -108,6 +108,7 @@ def test_explicit_tab_tokens_resolve_distinct_tasks(tmp_path, monkeypatch):
     assert bridge.state.video_prepared_pages["job_1"] is second
 
     with TestClient(bridge) as client:
+        assert client.put("/api/settings/processing-limit", json={"processing_limit": 4}).is_success
         resolved_first = client.get(
             "/api/v1/extension/tasks/resolve", params={"binding_token": first_token}
         )
@@ -118,6 +119,7 @@ def test_explicit_tab_tokens_resolve_distinct_tasks(tmp_path, monkeypatch):
         assert resolved_second.status_code == 200, resolved_second.text
         assert resolved_first.json()["job_id"] == "job_0"
         assert resolved_second.json()["job_id"] == "job_1"
+        assert resolved_first.json()["processing_limit"] == resolved_second.json()["processing_limit"] == 4
         assert resolved_first.json()["account_name"] == "扩展账号"
         assert resolved_first.json()["last_action"] == "任务 0 已准备"
         assert resolved_first.json()["recall_state"] == ""
