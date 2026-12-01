@@ -120,7 +120,7 @@ async def set_job_page_title(page, title: str) -> None:
         pass
 
 
-async def automatic_step_delay(submit_mode: str = "auto") -> int:
+async def automatic_step_delay(submit_mode: str = "auto", *, not_before: float = 0) -> float:
     """Optionally pace workflow stages; defaults to no delay."""
     if submit_mode != "auto" or os.getenv("DOUBAO_TEST_MODE") == "1":
         return 0
@@ -135,7 +135,7 @@ async def automatic_step_delay(submit_mode: str = "auto") -> int:
         minimum = maximum = fixed
     if maximum < minimum:
         minimum, maximum = maximum, minimum
-    seconds = random.randint(minimum, maximum)
+    seconds = max(random.randint(minimum, maximum), not_before - asyncio.get_running_loop().time())
     await asyncio.sleep(seconds)
     return seconds
 

@@ -15,6 +15,7 @@ ACTIVE = ("opening", "configuring", "uploading", "submitting", "generating", "co
 # 人工发送模式：页面已经填好提示词和素材，但发送按钮由操作者在豆包网页亲自点击。
 # 它不持有账号锁（worker 已结束），但仍占用处理队列名额；服务重启时单独转为需人工复查。
 MANUAL_WAIT = "awaiting_manual_send"
+SUBMISSION_STEP_SECONDS = 10
 # 操作者在管理台明确判定失败：与自动检测到的 failed 区分开，H3 收到该错误码后不再把
 # manual 任务当成“还能重新发送”而继续等待。
 MANUAL_FAILED = "MANUAL_CONFIRMED_FAILED"

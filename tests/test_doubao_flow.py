@@ -45,6 +45,9 @@ const editor=document.getElementById('prompt'), send=document.querySelector('[da
 function say(html){const m=document.createElement('div');m.setAttribute('data-testid','receive_message');
   m.innerHTML=html;thread.appendChild(m);return m;}
 let asked=false, confirmMsg=null;
+window.stepTimes = [];
+editor.addEventListener('input', () => { if (!window.stepTimes.length) window.stepTimes.push(performance.now()); });
+send.addEventListener('click', () => window.stepTimes.push(performance.now()));
 function openDetail(){
   if(document.getElementById('detail-panel')) return;
   const aside=document.createElement('aside');
@@ -288,6 +291,14 @@ def test_daily_quota_notice_uses_the_current_reply_or_visible_notice():
 
 def test_confirm_gate_answered_once_then_archived(monkeypatch, tmp_path):
     seen = prepare(monkeypatch, 'needconfirm')
+    original_delay = automation.automatic_step_delay
+
+    async def production_delay(*args, **kwargs):
+        with monkeypatch.context() as settings:
+            settings.delenv('DOUBAO_TEST_MODE', raising=False)
+            return await original_delay(*args, **kwargs)
+
+    monkeypatch.setattr(automation, 'automatic_step_delay', production_delay)
     target = tmp_path / 'result.mp4'
     statuses = []
 
@@ -298,6 +309,9 @@ def test_confirm_gate_answered_once_then_archived(monkeypatch, tmp_path):
             try:
                 out = await drive(ctx, REQUEST, target, statuses)
                 sends = await ctx.pages[-1].evaluate('window.__sends')
+                prepared, sent, confirmed = await ctx.pages[-1].evaluate('window.stepTimes')
+                assert sent - prepared >= 10_000
+                assert confirmed - sent >= 10_000
             finally:
                 await browser.close()
             return out, sends

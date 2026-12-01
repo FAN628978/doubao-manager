@@ -1,3 +1,4 @@
+import asyncio
 import sys
 import time
 from pathlib import Path
@@ -226,6 +227,10 @@ def test_confirmation_after_unknown_submission_only_reserves_new_attempt(
 
     class Page:
         url = target_page
+        closed = False
+
+        def is_closed(self):
+            return self.closed
 
         async def goto(self, *_args, **_kwargs):
             return None
@@ -234,10 +239,10 @@ def test_confirmation_after_unknown_submission_only_reserves_new_attempt(
             return None
 
         async def wait_for_timeout(self, _milliseconds):
-            return None
+            await asyncio.sleep(_milliseconds / 1000)
 
         async def close(self):
-            return None
+            self.closed = True
 
     page = Page()
 

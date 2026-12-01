@@ -136,10 +136,16 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
                 assert state['web']['result_card_index'] == 0
 
                 # 无论任务原始模式为何，都可以通过管理台人工确认发送。
+                token = await page.locator('meta[name="doubao-manager-task-binding"]').get_attribute('content')
+                panel_url = '/api/v1/extension/tasks/resolve'
+                panel = (await client.get(panel_url, params={'binding_token': token})).json()
+                assert next(action for action in panel['actions'] if action['key'] == 'send')['enabled']
                 sent = await client.post(
                     f'/api/v1/videos/generations/{jobid}/send?confirm_send=true')
                 assert sent.status_code == 200, sent.text
                 assert sent.json()['web']['manual_confirmation_pending'] == 1
+                panel = (await client.get(panel_url, params={'binding_token': token})).json()
+                assert next(action for action in panel['actions'] if action['key'] == 'confirm')['enabled']
                 from datetime import datetime, timedelta, timezone
                 with application.db() as conn:
                     conn.execute(

@@ -45,6 +45,7 @@ from .config import (
     SETTINGS_TEXT,
     SIDEBAR_FAILED,
     SUBMIT_SELECTORS,
+    SUBMISSION_STEP_SECONDS,
     TRUSTED_CDNS,
     VIDEO_CARD,
     VIDEO_SUBMIT_PAGES,
@@ -1045,11 +1046,12 @@ async def wait_confirm_send(page, before, baseline_cards, timeout_seconds):
 
 
 async def wait_for_result(page, initial, target, on_status, confirmation_text: str,
-                          timeout_seconds=900):
+                          timeout_seconds=900, *, submitted_at=None):
     baseline_cards = int(initial.get("videoCards") or 0)
     known_urls = set(initial.get("videoUrls") or [initial.get("videoUrl")]) - {None}
     started_at = asyncio.get_running_loop().time()
     deadline = started_at + timeout_seconds
+    confirm_not_before = (submitted_at if submitted_at is not None else started_at) + SUBMISSION_STEP_SECONDS
     stable, confirmation_answered = 0, False
     confirmation_probe_index = 0
     while asyncio.get_running_loop().time() < deadline:
@@ -1069,9 +1071,13 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
             # Answering costs quota. Send exactly one confirmation; if the trailing
             # message keeps its old confirmation text (Doubao updates it in place while
             # generation starts), never answer it a second time.
+            delay = await automatic_step_delay(not_before=confirm_not_before)
+            if delay:
+                s = await read_state(page)
+                if not s["awaitingConfirm"] or s["failed"] or s.get("dailyQuotaExhausted"):
+                    continue
             confirmation_answered = True
             await on_status("confirming", "豆包要求确认生成参数，正在发送确认语")
-            await automatic_step_delay()
             how = await confirm_pending_generation(page, confirmation_text)
             verdict, confirmed_state = await wait_confirm_send(
                 page, s, baseline_cards, float(os.getenv("DOUBAO_CONFIRM_SEND_GRACE", "10")))
@@ -1204,13 +1210,15 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
             await on_manual_ready(page, initial)
             return {"manual": True, "video_url": "", "web_page_url": initial.get("url") or "",
                     "output": ""}
-        await automatic_step_delay(req.submit_mode or "auto")
+        await automatic_step_delay(req.submit_mode or "auto",
+                                   not_before=asyncio.get_running_loop().time() + SUBMISSION_STEP_SECONDS)
         await on_status("submitting", "点击提交中；此后任何不确定状态禁止重发")
         await dismiss_blocking_dialogs(page)
         submit = await first_visible(page, SUBMIT_SELECTORS)
         if submit is None or not await submit.is_enabled():
             raise ReviewNeeded("SUBMIT_NOT_FOUND", "未找到可点击的提交按钮")
         await submit.click()
+        submitted_at = asyncio.get_running_loop().time()
         confirmed = False
         after = initial
         for _ in range(20):
@@ -1238,7 +1246,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         await on_status("generating", "已经观察到提交迹象，等待生成")
         result = await wait_for_result(
             page, initial, target, on_status, confirmation_text,
-            timeout_seconds=float(os.getenv("DOUBAO_RESULT_TIMEOUT", "900")))
+            timeout_seconds=float(os.getenv("DOUBAO_RESULT_TIMEOUT", "900")), submitted_at=submitted_at)
         if close_on_success:
             try:
                 await page.close()
