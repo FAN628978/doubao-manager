@@ -1701,6 +1701,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "SELECT message FROM video_web_events WHERE job_id=? AND ("
                 "message LIKE '进入处理前分配账号 %' OR "
                 "message LIKE '操作者把账号改为 %' OR "
+                "message LIKE '操作者选择本号重新执行%' OR "
                 "message LIKE '操作者取消账号%') ORDER BY id DESC LIMIT 1", (jobid,),
             ).fetchone()
         if not event or not event["message"].startswith(
@@ -2160,6 +2161,14 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "reason": "",
             "confirm": "确认关闭原账号窗口后进入自动分配并执行？本任务将排除原账号，无其他可用账号时继续排队。运行中的任务会先停止；已归档任务除外。",
         }, {
+            "key": "restart_same_account",
+            "label": "本号重新执行",
+            "enabled": bool(account_id) and item["status"] != "downloaded",
+            "reason": "当前任务尚未分配账号" if not account_id else (
+                "任务已下载完成" if item["status"] == "downloaded" else ""
+            ),
+            "confirm": "停止当前任务的旧执行，使用本账号按原参数重新提交。",
+        }, {
             "key": "next_task",
             "label": "下一个任务",
             "enabled": next_task is not None,
@@ -2409,7 +2418,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     async def reset_generation(
         jobid: str, *, rematch_account: bool = False, allow_unfinished: bool = False,
-        keep_previous_page: bool = False,
+        keep_previous_page: bool = False, restart_account_id: str = "",
     ):
         """Reset an existing generation to queued without opening or submitting a page."""
         item = detail(jobid)
@@ -2424,6 +2433,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         req = assemble_req(jobid)
         resolve_assets(req)
         previous_account_id = req.account_id or ""
+        if restart_account_id and previous_account_id != restart_account_id:
+            raise HTTPException(409, "任务账号已变化，请刷新后再试")
         if rematch_account:
             req.account_id = None
         if req.account_id and get_account(req.account_id)["archived"]:
@@ -2496,6 +2507,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 if rematch_account
                 else "任务已重置为待执行，旧会话与旧结果不再关联"
             )
+            if restart_account_id:
+                c.execute(
+                    "UPDATE video_web_jobs SET operator_takeover=0,takeover_status='',"
+                    "extension_binding_token='' WHERE job_id=?", (jobid,),
+                )
+                message = f"操作者选择本号重新执行，使用账号 {restart_account_id} 重新提交任务"
             c.execute("INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
                       (jobid,"queued",message,ts()))
         await release_processing_job(jobid)
@@ -2653,23 +2670,43 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         start_worker(jobid, req, avoid_account_id)
 
     @app.post("/api/v1/videos/generations/{jobid}/restart-auto", tags=["Doubao Web Video"])
-    async def restart_auto(jobid: str, x_api_key: Optional[str] = Header(None)):
-        """Close the old account window, then restart with a fresh available account."""
+    async def restart_auto(
+        jobid: str, keep_account: bool = False, x_api_key: Optional[str] = Header(None),
+    ):
+        """Restart automatically on a new account or the explicitly retained account."""
         auth(x_api_key); ensure_schema()
         async with restart_locks.setdefault(jobid, asyncio.Lock()):
             item = detail(jobid)
             previous_account_id = item.get("account_id") or ""
             if item["status"] == "downloaded":
                 raise HTTPException(409, "任务已归档，无需重新开始")
+            if keep_account:
+                if not previous_account_id:
+                    raise HTTPException(409, "当前任务尚未分配账号")
+                account = get_account(previous_account_id)
+                if account["archived"]:
+                    raise HTTPException(409, "账号已归档")
+                if account_value(account, "paused", 0):
+                    raise HTTPException(409, "账号已暂停使用，请先恢复账号")
+                if item["web"].get("quota_state") == "consumed":
+                    raise HTTPException(409, "任务额度已结算为已消耗，不能原任务重发")
 
             task = pending.get(jobid)
             if task is not None and not task.done():
+                if keep_account:
+                    resolve_assets(assemble_req(jobid))
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
                 if pending.get(jobid) is task:
                     pending.pop(jobid, None)
 
-            await restart_with_new_account(jobid, previous_account_id)
+            if keep_account:
+                req = await reset_generation(
+                    jobid, allow_unfinished=True, restart_account_id=previous_account_id,
+                )
+                start_worker(jobid, req, force_automatic=True)
+            else:
+                await restart_with_new_account(jobid, previous_account_id)
             return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/reset",tags=["Doubao Web Video"])

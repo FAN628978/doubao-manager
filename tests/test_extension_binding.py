@@ -372,6 +372,32 @@ def test_extension_restart_auto_control_never_freezes(tmp_path, monkeypatch):
         assert control["reason"] == ""
 
 
+def test_restart_same_account_restarts_only_bound_manual_task(tmp_path, monkeypatch):
+    async def blocked_browser(_account_id):
+        await asyncio.Event().wait()
+
+    bridge = build_bridge(tmp_path, monkeypatch, blocked_browser)
+    with application.db() as connection:
+        connection.execute("UPDATE video_web_jobs SET duration=4,ratio='16:9' WHERE job_id='job_0'")
+    token = asyncio.run(bridge.state.video_bind_task_page("job_0", BoundPage()))
+    other_token = asyncio.run(bridge.state.video_bind_task_page("job_1", BoundPage()))
+    resolve = "/api/v1/extension/tasks/resolve"
+    restart = "/api/v1/videos/generations/job_0/restart-auto?keep_account=true"
+    with TestClient(bridge) as client:
+        client.post("/api/v1/videos/generations/job_0/takeover").raise_for_status()
+        panel = client.get(resolve, params={"binding_token": token}).json()
+        control = next(c for c in panel["manual_controls"] if c["key"] == "restart_same_account")
+        assert control["enabled"] and control["label"] == "本号重新执行"
+        response = client.post(restart)
+        assert response.status_code == 200, response.text
+        job = response.json()
+        assert job["id"] == "job_0" and job["account_id"] == "account_1"
+        assert job["web"]["submit_mode"] == "auto" and not job["web"]["operator_takeover"]
+        assert client.get(resolve, params={"binding_token": token}).status_code == 404
+        other = client.get(resolve, params={"binding_token": other_token}).json()
+        assert other["status"] == "awaiting_manual_send" and other["job_id"] == "job_1"
+
+
 def test_takeover_and_resume_affect_only_bound_task(tmp_path, monkeypatch):
     async def blocked_browser(_account_id):
         await asyncio.Event().wait()

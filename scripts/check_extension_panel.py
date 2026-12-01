@@ -59,6 +59,10 @@ def payload(token: str) -> dict:
                 "reason": "", "confirm": "确认换号自动执行？",
             },
             {
+                "key": "restart_same_account", "label": "本号重新执行", "enabled": True,
+                "reason": "", "confirm": "使用本账号重新提交任务",
+            },
+            {
                 "key": "next_task", "label": "下一个任务", "enabled": not EMPTY_QUEUE.is_set(),
                 "reason": "", "confirm": "确认取出下一个任务？",
             },
@@ -153,7 +157,7 @@ async def verify_context(playwright, executable: Path, profile: str, api_base: s
     assert "账号 B" in second_text and "job-b" in second_text and "账号 A" not in second_text
     for label in [
         "提交素材", "确认发送", "发送确认语", "下载视频", "推送服务器",
-        "额度清理", "换号自动执行", "下一个任务",
+        "额度清理", "换号自动执行", "本号重新执行", "下一个任务",
     ]:
         assert label in first_text
     if not restarted:
@@ -166,10 +170,12 @@ async def verify_context(playwright, executable: Path, profile: str, api_base: s
             "/api/v1/videos/generations/job-a/push-result",
             "/api/v1/videos/generations/__exhaust_quota__job-a/dispatch",
             "/api/v1/videos/generations/job-a/restart-auto",
+            "/api/v1/videos/generations/job-a/restart-auto?keep_account=true",
             "/api/v1/videos/generations/job-a/dispatch-next",
         ]
         for index, action in enumerate(
-            ["prepare", "send", "confirm", "download", "push", "exhaust_quota", "restart_auto", "next_task"],
+            ["prepare", "send", "confirm", "download", "push", "exhaust_quota", "restart_auto",
+             "restart_same_account", "next_task"],
             start=1,
         ):
             await first.locator(
@@ -238,6 +244,7 @@ async def check() -> None:
             "/api/v1/videos/generations/job-a/push-result",
             "/api/v1/videos/generations/__exhaust_quota__job-a/dispatch",
             "/api/v1/videos/generations/job-a/restart-auto",
+            "/api/v1/videos/generations/job-a/restart-auto?keep_account=true",
             "/api/v1/videos/generations/job-a/dispatch-next",
         ], "关闭扩展面板不应额外调用任务或浏览器关闭接口"
     finally:

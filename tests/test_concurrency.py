@@ -102,7 +102,11 @@ def test_cancel_running_job_stops_worker_and_releases_slots(tmp_path, monkeypatc
     asyncio.run(run())
 
 
-def test_restart_auto_can_replace_a_running_worker(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("query", "expected_account"), [
+    ("", "account_2"),
+    ("?keep_account=true", "account_1"),
+])
+def test_restart_auto_can_replace_a_running_worker(tmp_path, monkeypatch, query, expected_account):
     monkeypatch.setenv("DOUBAO_TEST_MODE", "1")
     dbfile = tmp_path / "restart-running.sqlite"
 
@@ -190,13 +194,14 @@ def test_restart_auto_can_replace_a_running_worker(tmp_path, monkeypatch):
             await asyncio.wait_for(first_started.wait(), timeout=1)
 
             restarted = await client.post(
-                f"/api/v1/videos/generations/{jobid}/restart-auto"
+                f"/api/v1/videos/generations/{jobid}/restart-auto{query}"
             )
             assert restarted.status_code == 200, restarted.text
             await asyncio.wait_for(second_started.wait(), timeout=1)
             assert attempts == 2
             state = (await client.get(f"/api/v1/videos/generations/{jobid}")).json()
-            assert state["account_id"] == "account_2"
+            assert state["account_id"] == expected_account
+            assert state["web"]["submit_mode"] == "auto"
 
             canceled = await client.post(
                 f"/api/v1/videos/generations/{jobid}/cancel?confirm_cancel=true"

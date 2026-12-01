@@ -16,6 +16,7 @@ const taskActions = {
   resume_takeover: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/resume-takeover`, {method: "POST"}),
   exhaust_quota: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/exhaust-account-quota`, {method: "POST"}),
   restart_auto: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto`, {method: "POST"}),
+  restart_same_account: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto?keep_account=true`, {method: "POST"}),
   next_task: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/dispatch-next`, {method: "POST"})
 };
 
