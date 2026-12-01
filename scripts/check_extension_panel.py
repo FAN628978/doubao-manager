@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sys
 import tempfile
 import threading
@@ -111,12 +112,14 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
-async def verify_context(playwright, executable: Path, profile: str, api_base: str, restarted=False):
+async def verify_context(
+    playwright, executable: Path, profile: str, api_base: str, extension_root: Path, restarted=False,
+):
     context = await playwright.chromium.launch_persistent_context(
         user_data_dir=profile,
         executable_path=str(executable),
         headless=True,
-        args=[*extension_launch_args(PROJECT_ROOT), "--no-first-run"],
+        args=[*extension_launch_args(extension_root), "--no-first-run"],
     )
 
     async def mock_doubao(route):
@@ -232,10 +235,35 @@ async def check() -> None:
     thread.start()
     try:
         api_base = f"http://127.0.0.1:{server.server_port}"
-        with tempfile.TemporaryDirectory(prefix="doubao-extension-panel-") as profile:
+        with tempfile.TemporaryDirectory(prefix="doubao-extension-panel-") as temp:
+            root = Path(temp)
+            profile = str(root / "profile")
+            source = PROJECT_ROOT / "browser" / "extension"
+            extension = shutil.copytree(source, root / "browser" / "extension")
+            manifest = json.loads((extension / "manifest.json").read_text(encoding="utf-8"))
+            manifest["version"] = "1.0.5"
+            manifest["background"]["service_worker"] = "background.js"
+            (extension / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            legacy_worker = extension / "background.js"
+            legacy_worker.write_text(
+                'chrome.runtime.onMessage.addListener((msg, sender, reply) => {'
+                'reply({ok:false,error:"unsupported action"});});', encoding="utf-8",
+            )
             async with async_playwright() as playwright:
-                await verify_context(playwright, executable, profile, api_base)
-                await verify_context(playwright, executable, profile, api_base, restarted=True)
+                old = await playwright.chromium.launch_persistent_context(
+                    profile, executable_path=str(executable), headless=True,
+                    args=extension_launch_args(root),
+                )
+                try:
+                    worker = old.service_workers[0] if old.service_workers else await old.wait_for_event("serviceworker")
+                    assert worker.url.endswith("/background.js")
+                    assert await worker.evaluate("chrome.runtime.getManifest().version") == "1.0.5"
+                finally:
+                    await old.close()
+                legacy_worker.unlink()
+                shutil.copy2(source / "manifest.json", extension / "manifest.json")
+                await verify_context(playwright, executable, profile, api_base, root)
+                await verify_context(playwright, executable, profile, api_base, root, restarted=True)
         assert POSTS == [
             "/api/v1/videos/generations/job-a/prepare-manual",
             "/api/v1/videos/generations/job-a/send?confirm_send=true",

@@ -179,7 +179,7 @@ def test_extension_panel_shows_resumed_recall_as_generating():
 
 
 def test_extension_actions_call_existing_task_apis():
-    background = (ROOT / "browser/extension/background.js").read_text(encoding="utf-8")
+    background = (ROOT / "browser/extension/task-worker.js").read_text(encoding="utf-8")
     content = (ROOT / "browser/extension/content.js").read_text(encoding="utf-8")
     expected = [
         "/dispatch", "/prepare-manual", "/send?confirm_send=true",
