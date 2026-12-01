@@ -441,7 +441,7 @@ def test_result_card_without_playable_url_is_retried(monkeypatch, tmp_path, open
                 await browser.close()
     result = asyncio.run(run())
 
-    assert retry_waits == [30_000]
+    assert retry_waits == [30_000] * (1 if opens_on_retry else 2)
     assert seen == []
     if opens_on_retry:
         assert result['video_url'] == CLEAN_URL
@@ -451,6 +451,54 @@ def test_result_card_without_playable_url_is_retried(monkeypatch, tmp_path, open
         assert result.code == 'RESULT_URL_NOT_FOUND'
         assert not target.exists()
         assert 'downloading' not in statuses
+
+
+@pytest.mark.parametrize("save_appears", [True, False])
+def test_playback_only_and_missing_save_retry_bound_card(monkeypatch, tmp_path, save_appears):
+    monkeypatch.delenv("DOUBAO_TEST_MODE", raising=False)
+    monkeypatch.setenv("DOUBAO_DETAIL_TIMEOUT", "3")
+    target = tmp_path / "result.mp4"
+    waits = []
+    wait_for_timeout = Page.wait_for_timeout
+
+    async def advance_retry_wait(page, ms):
+        if ms != 30_000:
+            return await wait_for_timeout(page, ms)
+        waits.append(ms)
+        if len(waits) == 1:
+            await page.evaluate("""() => {
+                const panel = document.createElement('aside');
+                panel.dataset.testid = 'canvas_panel_container';
+                panel.textContent = '加载中';
+                document.body.appendChild(panel);
+            }""")
+        elif save_appears:
+            await page.locator(".block-video-x").first.evaluate("card => card.onclick = openDetail")
+
+    monkeypatch.setattr(Page, "wait_for_timeout", advance_retry_wait)
+
+    async def run():
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await browser.new_page()
+                await page.route("https://**/*", lambda route: route.abort())
+                await page.set_content(HTML)
+                await page.evaluate("() => { showCard(true); showCard(false); }")
+                if save_appears:
+                    result = await automation.download_result_video(page, set(), target, card_index=0)
+                    assert result["video_url"] == CLEAN_URL
+                else:
+                    with pytest.raises(ReviewNeeded) as err:
+                        await automation.download_result_video(page, set(), target, card_index=0)
+                    assert err.value.code == "DETAIL_SAVE_NOT_FOUND"
+                assert await page.evaluate("window.__sends") == []
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+    assert waits == [30_000, 30_000]
+    assert target.exists() == save_appears
 
 
 def test_persisted_url_waits_past_generic_and_local_routes(monkeypatch):

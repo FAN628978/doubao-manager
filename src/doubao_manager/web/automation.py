@@ -756,9 +756,9 @@ async def click_result_card(page, card_index: int | None = None) -> bool:
         card_count = await card.count()
     except Exception:
         return False
-    if not card_count:
+    if not card_count or (card_index is not None and not 0 <= card_index < card_count):
         return False
-    target = card.nth(card_index) if card_index is not None and 0 <= card_index < card_count else card.last
+    target = card.nth(card_index) if card_index is not None else card.last
     try:
         await target.scroll_into_view_if_needed(timeout=3000)
         await target.hover(timeout=2000)
@@ -976,13 +976,25 @@ async def download_result_video(page, known_urls, target: Path, card_index: int 
     Legacy inline-player pages without a detail panel keep the old URL download so the
     offline fixtures still exercise the adapter.
     """
-    url, save, panel = await open_result_detail(page, known_urls, card_index, allow_known)
-    if url is None and save is None and not panel:
-        await page.wait_for_timeout(30_000)
+    legacy_inline = os.getenv("DOUBAO_TEST_MODE") == "1"
+    for delay_ms in (0, 30_000, 30_000):
+        if delay_ms:
+            await page.wait_for_timeout(delay_ms)
         url, save, panel = await open_result_detail(page, known_urls, card_index, allow_known)
+        if save is not None or (legacy_inline and url and not panel):
+            break
+    else:
+        if panel:
+            raise ReviewNeeded("DETAIL_SAVE_NOT_FOUND",
+                               "已重试 2 次，视频详情面板已打开，但没有找到保存按钮；拒绝归档带水印的播放流")
+        if url is None:
+            raise ReviewNeeded("RESULT_URL_NOT_FOUND",
+                               "已重试 2 次，已看到结果卡片，但打不开播放器或播放器没有可下载地址")
+        raise ReviewNeeded("DETAIL_SAVE_NOT_FOUND",
+                           "已重试 2 次，未能打开视频详情面板的保存按钮；拒绝归档带水印的播放流")
+    if on_ready is not None:
+        await on_ready()
     if save is not None:
-        if on_ready is not None:
-            await on_ready()
         try:
             path = await save_detail_video(page, save, target)
         except ReviewNeeded:
@@ -1002,18 +1014,6 @@ async def download_result_video(page, known_urls, target: Path, card_index: int 
         except Exception:
             mounted = []
         return {"video_url": clean_media_url(mounted) or url or "", "output": path}
-    if panel:
-        raise ReviewNeeded("DETAIL_SAVE_NOT_FOUND",
-                           "视频详情面板已打开，但没有找到保存按钮；拒绝归档带水印的播放流")
-    if url is None:
-        raise ReviewNeeded("RESULT_URL_NOT_FOUND", "已看到结果卡片，但打不开播放器或播放器没有可下载地址")
-    if os.getenv("DOUBAO_TEST_MODE") != "1":
-        # On the live site the chat-player URL is watermarked; only the offline
-        # fixtures have no detail panel and legitimately use this legacy path.
-        raise ReviewNeeded("DETAIL_SAVE_NOT_FOUND",
-                           "未能打开视频详情面板的保存按钮；拒绝归档带水印的播放流")
-    if on_ready is not None:
-        await on_ready()
     path = await download_media(page, url, target)
     return {"video_url": url, "output": path}
 
