@@ -39,6 +39,45 @@
         <footer data-role="feedback">扩展不会影响后台自动任务</footer>
       </section>`;
     shadow.appendChild(root);
+    const composerSelector = '[data-testid="chat_input"]';
+    const sendSelector = ['[data-testid="chat_input_send_button"]',
+      `${composerSelector} button[aria-label*="发送"]`, `${composerSelector} button[type="submit"]`].join(",");
+    let composer = null;
+    let layoutFrame = 0;
+    const composerResize = new ResizeObserver(scheduleLayout);
+    function scheduleLayout() {
+      if (layoutFrame) return;
+      layoutFrame = requestAnimationFrame(() => {
+        layoutFrame = 0;
+        const currentComposer = document.querySelector(composerSelector);
+        if (currentComposer !== composer) {
+          composerResize.disconnect();
+          composer = currentComposer;
+          if (composer) composerResize.observe(composer);
+        }
+        const panelBounds = root.getBoundingClientRect();
+        let sendBounds;
+        for (const button of document.querySelectorAll(sendSelector)) {
+          const bounds = button.getBoundingClientRect();
+          if (bounds.width && bounds.height && bounds.right > panelBounds.left &&
+              bounds.left < panelBounds.right && bounds.bottom > 0 && bounds.top < innerHeight &&
+              getComputedStyle(button).visibility === "visible") {
+            sendBounds = bounds;
+            break;
+          }
+        }
+        // When there is little space above the button, keep the panel usable below it.
+        const below = Boolean(sendBounds && sendBounds.top < 220 && innerHeight - sendBounds.bottom > sendBounds.top);
+        root.classList.toggle("is-below-send", below);
+        root.style.setProperty("--db-send-top", sendBounds && !below ? `${sendBounds.top - 8}px` : "");
+        root.style.setProperty("--db-send-bottom", below ? `${sendBounds.bottom + 8}px` : "");
+      });
+    }
+    style.addEventListener("load", scheduleLayout);
+    window.addEventListener("resize", scheduleLayout);
+    window.addEventListener("scroll", scheduleLayout, {capture: true, passive: true});
+    scheduleLayout();
+
     const limitForm = root.querySelector(".db-processing-limit");
     const limitInput = limitForm.querySelector("input");
     const limitSave = limitForm.querySelector("button");
@@ -203,6 +242,7 @@
     return {
       root,
       feedback,
+      scheduleLayout,
       setActionHandler(handler) { actionHandler = handler; },
       renderWaiting(message) {
         limitForm.hidden = true;

@@ -74,7 +74,12 @@
         await sync();
       }
     });
-    new MutationObserver(sync).observe(document.documentElement, {childList: true, subtree: true});
+    new MutationObserver(records => {
+      panel.scheduleLayout();
+      if (records.some(record => record.type === "childList")) sync();
+    }).observe(document.documentElement, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "data-testid"]
+    });
     sync();
     setInterval(sync, 3000);
   }

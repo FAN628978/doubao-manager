@@ -149,7 +149,13 @@ async def verify_context(
         token = next(value for value in TOKENS if value.startswith(f"token-{suffix}-"))
         await route.fulfill(
             content_type="text/html",
-            body=f'<html><head><meta name="doubao-manager-task-binding" content="{token}"></head><body>Mock</body></html>',
+            body=f'''<!doctype html><html><head>
+                <meta name="doubao-manager-task-binding" content="{token}">
+            </head><body>
+                <div data-testid="chat_input" style="position:fixed; right:32px; bottom:180px">
+                    <button type="submit" data-testid="chat_input_send_button" style="width:36px; height:36px">发送</button>
+                </div>
+            </body></html>''',
         )
 
     await context.route("https://www.doubao.com/chat/mock/**", mock_doubao)
@@ -187,6 +193,20 @@ async def verify_context(
         assert label in first_text
     if not restarted:
         await first.bring_to_front()
+        original_viewport = first.viewport_size
+        send = first.get_by_test_id("chat_input_send_button")
+        card = first.locator(".db-panel-card")
+        await first.set_viewport_size({"width": 1000, "height": 560})
+        await send.click(trial=True, timeout=5000)
+        card_box, send_box = await card.bounding_box(), await send.bounding_box()
+        assert card_box["y"] + card_box["height"] <= send_box["y"]
+        composer = first.get_by_test_id("chat_input")
+        await composer.evaluate("el => Object.assign(el.style, {top: '150px', bottom: 'auto'})")
+        await send.click(trial=True, timeout=5000)
+        card_box, send_box = await card.bounding_box(), await send.bounding_box()
+        assert card_box["y"] >= send_box["y"] + send_box["height"]
+        await composer.evaluate("el => Object.assign(el.style, {top: '', bottom: '180px'})")
+        await first.set_viewport_size(original_viewport)
         limit = first.get_by_role("spinbutton", name="全局并发数")
         other_limit = second.get_by_role("spinbutton", name="全局并发数")
         save = first.get_by_role("button", name="保存", exact=True)
