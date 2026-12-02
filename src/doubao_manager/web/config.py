@@ -62,7 +62,6 @@ SUBMIT_SELECTORS = ['[data-testid="chat_input"] [data-testid="chat_input_send_bu
                     'button[type="submit"]', 'button[aria-label*="生成"]', 'button[aria-label*="发送"]']
 CONFIRM_ASK = r"视频生成参数确认|确认后.{0,16}开始生成|是否.{0,10}开始生成|请确认.{0,12}参数"
 GENERATION_STARTED = r"本次使用.{0,40}生成|预计等待|视频正在生成|正在为你生成|生成好后"
-STORYBOARD_REQUEST = "立即生成分镜表然后生成视频"
 CONFIRM_ANSWER = ("以上严格执行我的要求，不许乱换模型，好好给我出视频，"
                   "不然就投诉你，请使用 Seedance 2.0 模型")
 MODES = {"text2video": "文生视频", "image2video": "首帧图生视频", "first_last_frame": "首尾帧生视频", "reference_images": "参考生视频"}

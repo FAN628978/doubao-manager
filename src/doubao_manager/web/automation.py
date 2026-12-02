@@ -43,7 +43,6 @@ from .config import (
     SETTINGS_PANEL,
     SETTINGS_TEXT,
     SIDEBAR_FAILED,
-    STORYBOARD_REQUEST,
     SUBMIT_SELECTORS,
     SUBMISSION_STEP_SECONDS,
     CONFIRMATION_DELAY_SECONDS,
@@ -1048,7 +1047,6 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
     deadline = started_at + timeout_seconds
     confirm_not_before = (submitted_at if submitted_at is not None else started_at) + CONFIRMATION_DELAY_SECONDS
     stable, confirmation_answered = 0, False
-    storyboard_sent = False
     checked_send_delay = False
     confirmation_probe_index = 0
     while asyncio.get_running_loop().time() < deadline:
@@ -1066,29 +1064,22 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
             raise ReviewNeeded("ACCOUNT_LIMIT", "账号额度不足，不自动换号")
         if s["failed"]:
             raise ReviewNeeded("GENERATION_FAILED", "网页显示生成失败")
-        asks_to_start = s.get("asksToStartVideo", False)
-        if (not confirmation_answered and has_new_idle_reply(s, initial)
-                and (asks_to_start or (not storyboard_sent and not s.get("generationStarted")))):
+        if not confirmation_answered and s.get("asksToStartVideo") and has_new_idle_reply(s, initial):
             if not checked_send_delay:
                 checked_send_delay = True
                 if await automatic_step_delay(not_before=confirm_not_before):
                     continue
-            if asks_to_start:
-                label, message = "确认语", confirmation_text
-                if not message.strip():
-                    raise ReviewNeeded("CONFIRMATION_PRESET_MISSING", "默认确认语为空，未发送确认消息")
-                confirmation_answered = True
-            else:
-                label, message = "分镜指令", STORYBOARD_REQUEST
-                storyboard_sent = True
-            await on_status("confirming", f"正在发送{label}：{message}")
-            await send_composer_text(page, message)
+            if not confirmation_text.strip():
+                raise ReviewNeeded("CONFIRMATION_PRESET_MISSING", "默认确认语为空，未发送确认消息")
+            confirmation_answered = True
+            await on_status("confirming", f"正在发送确认语：{confirmation_text}")
+            await send_composer_text(page, confirmation_text)
             verdict, confirmed_state = await wait_confirm_send(
                 page, s, baseline_cards, float(os.getenv("DOUBAO_CONFIRM_SEND_GRACE", "10")))
             check_daily_video_quota(confirmed_state)
             if verdict == "not_sent":
-                raise ReviewNeeded("CONFIRM_NOT_SENT", f"{label}没有发出去，需人工核对页面")
-            await on_status("generating", f"{label}已发送，等待豆包回复或生成视频")
+                raise ReviewNeeded("CONFIRM_NOT_SENT", "确认语没有发出去，需人工核对页面")
+            await on_status("generating", "确认语已发送，等待豆包回复或生成视频")
         # Never attribute an older card to this generation: only a card count above the
         # pre-submit baseline, seen stable across two polls, counts as this job's result.
         # Busy-ness is read from the trailing message only - the chat history keeps

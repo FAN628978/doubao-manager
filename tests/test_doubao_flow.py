@@ -256,10 +256,9 @@ def test_confirmation_answer_is_operator_specified_text():
                               "不然就投诉你，请使用 Seedance 2.0 模型")
 
 
-@pytest.mark.parametrize("asks_after_storyboard", [False, True])
-def test_auto_storyboard_reply_then_optional_confirmation(monkeypatch, tmp_path, asks_after_storyboard):
-    prepare(monkeypatch, "storyboard")
-    storyboard = "立即生成分镜表然后生成视频"
+@pytest.mark.parametrize("asks_to_start", [False, True])
+def test_auto_followup_requires_explicit_confirmation(monkeypatch, tmp_path, asks_to_start):
+    prepare(monkeypatch, "detail_panel")
     preset = "按本任务的参数生成"
 
     async def run():
@@ -268,23 +267,18 @@ def test_auto_storyboard_reply_then_optional_confirmation(monkeypatch, tmp_path,
             try:
                 page = await browser.new_page()
                 await page.route("https://**/*", lambda route: route.abort())
-                await page.set_content(HTML)
+                await page.set_content(HTML.replace("__MODE__", "detail_panel"))
                 await page.evaluate("say('历史消息：确认后我再开始生成视频')")
                 initial = await automation.read_state(page)
                 await page.evaluate("""asks => {
+                    say('视频生成参数确认：你想先做什么？');
+                    thread.insertAdjacentHTML('beforeend', '<div data-testid="send_message">' +
+                        '<div data-testid="message_content">确认后我再开始生成视频</div></div>');
                     setTimeout(() => {
-                        say('视频生成参数确认：你想先做什么？');
-                        thread.insertAdjacentHTML('beforeend', '<div data-testid="send_message">' +
-                            '<div data-testid="message_content">确认后我再开始生成视频</div></div>');
-                    }, 300);
-                    send.addEventListener('click', () => {
-                        if (window.__sends.length === 1 && asks) {
-                            setTimeout(() => say('确认后我再开始生成视频。<button>确认生成</button>'), 300);
-                        } else {
-                            setTimeout(() => showCard(true), 300);
-                        }
-                    });
-                }""", asks_after_storyboard)
+                        if (asks) say('确认后我再开始生成视频。<button>确认生成</button>');
+                        else showCard(true);
+                    }, 600);
+                }""", asks_to_start)
 
                 async def on_status(*_):
                     pass
@@ -296,7 +290,7 @@ def test_auto_storyboard_reply_then_optional_confirmation(monkeypatch, tmp_path,
             finally:
                 await browser.close()
 
-    assert asyncio.run(run()) == ([storyboard, preset] if asks_after_storyboard else [storyboard])
+    assert asyncio.run(run()) == ([preset] if asks_to_start else [])
 
 
 def test_automatic_followup_waits_for_reply_and_skips_started_video(monkeypatch, tmp_path):
