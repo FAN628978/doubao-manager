@@ -160,6 +160,30 @@ async def verify_context(
 
     await context.route("https://www.doubao.com/chat/mock/**", mock_doubao)
     first = context.pages[0] if context.pages else await context.new_page()
+    default_scale = await first.evaluate("window.devicePixelRatio")
+
+    async def expect_zoom(page, factor):
+        await page.wait_for_function(
+            "ratio => Math.abs(window.devicePixelRatio - ratio) < 0.001",
+            arg=default_scale * factor, timeout=8000,
+        )
+
+    if not restarted:
+        async def mock_unbound(route):
+            await route.fulfill(content_type="text/html", body="<!doctype html><title>Unbound</title>")
+
+        for url, factor in [
+            ("https://www.doubao.com/", 0.75),
+            ("https://doubao.com/chat/unbound", 0.75),
+            ("https://example.test/", 1),
+        ]:
+            await first.route(url, mock_unbound)
+            await first.goto(url)
+            await expect_zoom(first, factor)
+            if factor == 0.75:
+                await first.reload()
+                await expect_zoom(first, factor)
+
     await first.goto("https://www.doubao.com/chat/mock/a")
     await first.locator("#doubao-manager-extension-root").wait_for(state="attached")
     for _ in range(50):
@@ -174,6 +198,8 @@ async def verify_context(
     await first.reload()
     second = await context.new_page()
     await second.goto("https://www.doubao.com/chat/mock/b")
+    await expect_zoom(first, 0.75)
+    await expect_zoom(second, 0.75)
 
     async def panel_text(page):
         await page.wait_for_function(

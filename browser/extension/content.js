@@ -12,13 +12,19 @@
     chrome.runtime.sendMessage({type: "settings.get"}, () => void chrome.runtime.lastError);
 
     let bindingToken = "";
-    let taskZoomApplied = false;
+    let zoomRequested = false;
     let resolving = false;
     const send = message => new Promise(resolve => {
       chrome.runtime.sendMessage(message, response => resolve(
         chrome.runtime.lastError ? {ok: false, error: chrome.runtime.lastError.message} : response
       ));
     });
+    const applyPageZoom = async () => {
+      if (zoomRequested) return;
+      zoomRequested = true;
+      const response = await send({type: "task.applyZoom"}).catch(() => null);
+      zoomRequested = Boolean(response?.ok);
+    };
     const pageToken = () => (document.querySelector('meta[name="doubao-manager-task-binding"]')?.content || "").trim();
     const sync = async () => {
       const token = pageToken();
@@ -30,10 +36,6 @@
       bindingToken = token;
       resolving = true;
       try {
-        if (!taskZoomApplied) {
-          const result = await send({type: "task.applyZoom"});
-          taskZoomApplied = Boolean(result?.ok);
-        }
         const response = await send({type: "task.resolve", bindingToken});
         if (pageToken() !== token) return;
         if (!response?.ok) throw new Error(response?.error || "无法读取任务状态");
@@ -80,8 +82,18 @@
     }).observe(document.documentElement, {
       childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "data-testid"]
     });
+    window.addEventListener("pageshow", event => {
+      if (event.persisted) {
+        zoomRequested = false;
+        applyPageZoom();
+      }
+    });
+    applyPageZoom();
     sync();
-    setInterval(sync, 3000);
+    setInterval(() => {
+      applyPageZoom();
+      sync();
+    }, 3000);
   }
 
   if (document.documentElement) mount();
