@@ -2186,6 +2186,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "reason": "" if account_id else "当前任务尚未分配账号",
             "confirm": "将当前账号的今日剩余额度调整到比当前任务时长少 1 秒；不会自动换号或重启任务。",
         }, {
+            "key": "zero_quota",
+            "label": "额度清 0",
+            "enabled": bool(account_id),
+            "reason": "" if account_id else "当前任务尚未分配账号",
+            "confirm": "将当前账号的今日剩余额度设为 0 秒，并暂停该账号的今日自动分配。",
+        }, {
             "key": "restart_auto",
             "label": "换号自动执行",
             "enabled": True,
@@ -2239,7 +2245,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "manual_controls": manual_controls,
         }
 
-    def clear_job_account_quota(jobid: str):
+    def clear_job_account_quota(jobid: str, *, clear_exhausted_mark: bool = True):
         """Keep the bound account just below the current task's required quota."""
         item = detail(jobid)
         account_id = item.get("account_id") or ""
@@ -2252,10 +2258,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             raise HTTPException(409, "当前任务时长无效，无法清理额度")
         target_remaining = max(0, duration - 1)
         with db() as c:
-            c.execute(
-                "DELETE FROM local_settings WHERE key=?",
-                (quota_exhausted_setting_key(account_id, day),),
-            )
+            c.execute("BEGIN IMMEDIATE")
+            if clear_exhausted_mark:
+                c.execute(
+                    "DELETE FROM local_settings WHERE key=?",
+                    (quota_exhausted_setting_key(account_id, day),),
+                )
             web_quota = c.execute(
                 "SELECT quota_day,quota_state FROM video_web_jobs WHERE job_id=?",
                 (jobid,),
@@ -2295,7 +2303,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     ts(),
                 ),
             )
-            quota = quota_summary(c, account_id)
+            quota = quota_summary(c, account_id, day)
         return {
             "ok": True,
             "account_id": account_id,
@@ -2308,9 +2316,28 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         }
 
     @app.post("/api/v1/videos/generations/{jobid}/exhaust-account-quota", tags=["Chrome Extension"])
-    async def exhaust_account_quota(jobid: str, x_api_key: Optional[str] = Header(None)):
+    async def exhaust_account_quota(jobid: str, x_api_key: Optional[str] = Header(None), zero: bool = False):
         auth(x_api_key); ensure_schema()
-        return clear_job_account_quota(jobid)
+        if not zero:
+            return clear_job_account_quota(jobid)
+        item = detail(jobid)
+        account_id = item.get("account_id") or ""
+        if not account_id:
+            raise HTTPException(409, "当前任务尚未分配账号")
+        day = local_day()
+        message = f"账号 {account_label(account_id)} 今日剩余额度已清 0，明日恢复自动分配"
+        with db() as c:
+            c.execute(
+                "INSERT INTO local_settings(key,value) VALUES(?, '1') "
+                "ON CONFLICT(key) DO UPDATE SET value='1'",
+                (quota_exhausted_setting_key(account_id, day),),
+            )
+            c.execute(
+                "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
+                (jobid, item["status"], message, ts()),
+            )
+            quota = quota_summary(c, account_id, day)
+        return {"ok": True, "account_id": account_id, "day": day, "quota": quota, "message": message}
 
     @app.post("/api/v1/videos/generations/{jobid}/start",tags=["Doubao Web Video"])
     async def start(jobid:str,x_api_key:Optional[str]=Header(None)):
@@ -2344,6 +2371,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if jobid.startswith(quota_job_prefix):
             return await exhaust_account_quota(
                 jobid.removeprefix(quota_job_prefix), x_api_key
+            )
+        zero_quota_job_prefix = "__zero_quota__"
+        if jobid.startswith(zero_quota_job_prefix):
+            return await exhaust_account_quota(
+                jobid.removeprefix(zero_quota_job_prefix), x_api_key, zero=True
             )
         auth(x_api_key); ensure_schema()
         item = detail(jobid)
@@ -2605,7 +2637,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 and not item["web"]["operator_takeover"]
             ):
                 try:
-                    clear_job_account_quota(jobid)
+                    clear_job_account_quota(jobid, clear_exhausted_mark=False)
                     async with dispatch_and_refresh_timer():
                         await restart_with_new_account(jobid, account_id)
                 except Exception as exc:

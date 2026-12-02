@@ -171,6 +171,12 @@
       chrome.storage.local.set({panelCollapsed: root.classList.contains("is-collapsed")});
     });
     const bindTaskButtons = () => {
+      const quotaMenu = root.querySelector(".db-quota-menu");
+      quotaMenu?.addEventListener("change", () => {
+        const action = quotaMenu.value;
+        quotaMenu.value = "";
+        if (action && actionHandler) actionHandler(action, "", currentJobId);
+      });
       root.querySelectorAll("[data-task-action]").forEach(button => {
         button.addEventListener("click", () => {
           if (button.disabled || !actionHandler) return;
@@ -222,7 +228,19 @@
             ${action.enabled ? "" : "disabled"} title="${escapeHtml(action.enabled ? action.confirm : action.reason)}">
             <i>${index + 1}</i><span>${escapeHtml(action.label)}</span>
           </button>`).join("");
-        const controls = (task.manual_controls || []).map(control => {
+        const manualControls = task.manual_controls || [];
+        const zeroQuota = manualControls.find(control => control.key === "zero_quota");
+        const controls = manualControls.map(control => {
+          if (control === zeroQuota) return "";
+          if (control.key === "exhaust_quota" && zeroQuota) {
+            return `<select class="db-manual-control db-quota-menu" aria-label="${escapeHtml(control.label)}"
+              ${control.enabled || zeroQuota.enabled ? "" : "disabled"}
+              title="${escapeHtml(control.enabled ? control.confirm : control.reason)}">
+              <option value="">${escapeHtml(control.label)}</option>
+              <option value="exhaust_quota" ${control.enabled ? "" : "disabled"}>比任务时长少 1 秒</option>
+              <option value="zero_quota" ${zeroQuota.enabled ? "" : "disabled"}>${escapeHtml(zeroQuota.label)}</option>
+            </select>`;
+          }
           const button = `
           <button type="button" class="db-manual-control" data-task-action="${escapeHtml(control.key)}"
             data-base-disabled="${!control.enabled}" ${control.enabled ? "" : "disabled"}

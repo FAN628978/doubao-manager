@@ -59,11 +59,10 @@
           return;
         }
         panel.feedback(`正在执行：${definition.label}…`);
-        const runtimeAction = action === "exhaust_quota" ? "dispatch" : action;
-        const runtimeJobId = action === "exhaust_quota"
-          ? `__exhaust_quota__${task.job_id}` : task.job_id;
+        const quotaPrefix = {exhaust_quota: "__exhaust_quota__", zero_quota: "__zero_quota__"}[action];
         const response = await send({
-          type: "task.action", action: runtimeAction, jobId: runtimeJobId, presetId
+          type: "task.action", action: quotaPrefix ? "dispatch" : action,
+          jobId: quotaPrefix ? `${quotaPrefix}${task.job_id}` : task.job_id, presetId
         });
         if (!response?.ok) throw new Error(response?.error || "操作失败");
         panel.feedback(response.data?.message || (action === "download"

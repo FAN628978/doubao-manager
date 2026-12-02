@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 
@@ -193,9 +193,9 @@ def test_extension_actions_call_existing_task_apis():
     assert "taskActions[message.action]" in background
     assert "当前扩展版本不支持任务操作" in background
     assert "任务 ID 缺失" in background
-    assert 'action === "exhaust_quota" ? "dispatch" : action' in content
+    assert 'action: quotaPrefix ? "dispatch" : action' in content
     assert 'task.next_task_job_id' not in content
-    assert '`__exhaust_quota__${task.job_id}`' in content
+    assert 'exhaust_quota: "__exhaust_quota__", zero_quota: "__zero_quota__"' in content
 
 
 def test_cached_worker_can_save_processing_limit(tmp_path, monkeypatch):
@@ -331,6 +331,63 @@ def test_extension_quota_cleanup_accounts_for_current_task_reservation(tmp_path,
         )
         after_release = quota_summary(connection, "account_1", day=day)
     assert after_release["remaining_seconds"] == 3
+
+
+def test_extension_zero_quota_preserves_usage_and_excludes_account_today(tmp_path, monkeypatch):
+    bridge = build_bridge(tmp_path, monkeypatch)
+    page = BoundPage()
+    token = asyncio.run(bridge.state.video_bind_task_page("job_0", page))
+    day = web_api.local_day()
+    with application.db() as connection:
+        connection.execute(
+            "UPDATE video_web_jobs SET duration=4,quota_day=?,quota_state='reserved' WHERE job_id='job_0'",
+            (day,),
+        )
+        connection.execute(
+            "INSERT INTO account_quota(account_id,day,reserved_seconds,consumed_seconds) "
+            "VALUES('account_1',?,4,5)",
+            (day,),
+        )
+
+    with TestClient(bridge) as client:
+        controls = client.get(
+            "/api/v1/extension/tasks/resolve", params={"binding_token": token}
+        ).json()["manual_controls"]
+        control = next(item for item in controls if item["key"] == "zero_quota")
+        assert control["label"] == "额度清 0"
+        assert control["enabled"] is True
+
+        endpoint = "/api/v1/videos/generations/__zero_quota__job_0/dispatch"
+        monkeypatch.setenv("DOUBAO_LOCAL_API_KEY", "quota-test")
+        assert client.post(endpoint).status_code == 401
+        response = client.post(endpoint, headers={"X-API-Key": "quota-test"})
+        assert response.status_code == 200, response.text
+        quota = response.json()["quota"]
+        assert quota["remaining_seconds"] == 0
+        assert quota["manually_exhausted"] is True
+        assert quota["reserved_seconds"] == 4
+        assert quota["consumed_seconds"] == 5
+        assert application.get_job("job_0")["status"] == "awaiting_manual_send"
+
+    with application.db() as connection:
+        connection.execute("UPDATE jobs SET status='failed' WHERE account_id='account_1'")
+        connection.execute("UPDATE account_quota SET reserved_seconds=0 WHERE account_id='account_1'")
+        connection.execute("UPDATE accounts SET paused=1 WHERE id='account_2'")
+        connection.execute(
+            "INSERT INTO jobs(id,project_id,episode_id,shot_id,prompt,status,created_at,updated_at) "
+            "VALUES('job_probe','','','','prompt','queued','2026-01-01','2026-01-01')"
+        )
+        assert quota_summary(connection, "account_1", day=day)["remaining_seconds"] == 0
+        assert quota_summary(connection, "account_1", day="2099-01-01")["remaining_seconds"] == DAILY_VIDEO_SECONDS
+    page.closed = True
+    with pytest.raises(HTTPException, match="已手动清理额度"):
+        bridge.state.video_assign_account_for("job_probe")
+    with TestClient(bridge) as client:
+        assert client.post(
+            "/api/v1/videos/generations/job_0/exhaust-account-quota",
+            headers={"X-API-Key": "quota-test"},
+        ).is_success
+    assert bridge.state.video_assign_account_for("job_probe") == "account_1"
 
 
 def test_extension_always_exposes_next_pending_control(tmp_path, monkeypatch):

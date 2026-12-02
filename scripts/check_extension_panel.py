@@ -58,6 +58,10 @@ def payload(token: str) -> dict:
                 "reason": "", "confirm": "确认标记？",
             },
             {
+                "key": "zero_quota", "label": "额度清 0", "enabled": True,
+                "reason": "", "confirm": "将当前账号的今日剩余额度设为 0 秒",
+            },
+            {
                 "key": "restart_auto", "label": "换号自动执行", "enabled": True,
                 "reason": "", "confirm": "确认换号自动执行？",
             },
@@ -178,7 +182,7 @@ async def verify_context(
     assert "账号 B" in second_text and "job-b" in second_text and "账号 A" not in second_text
     for label in [
         "提交素材", "确认发送", "发送确认语", "下载视频", "推送服务器",
-        "额度清理", "换号自动执行", "本号重新执行", "下一个任务",
+        "额度清理", "比任务时长少 1 秒", "额度清 0", "换号自动执行", "本号重新执行", "下一个任务",
     ]:
         assert label in first_text
     if not restarted:
@@ -207,18 +211,22 @@ async def verify_context(
             "/api/v1/videos/generations/job-a/recall?force_redownload=true",
             "/api/v1/videos/generations/job-a/push-result",
             "/api/v1/videos/generations/__exhaust_quota__job-a/dispatch",
+            "/api/v1/videos/generations/__zero_quota__job-a/dispatch",
             "/api/v1/videos/generations/job-a/restart-auto",
             "/api/v1/videos/generations/job-a/restart-auto?keep_account=true",
             "/api/v1/videos/generations/job-a/dispatch-next",
         ]
         for index, action in enumerate(
-            ["prepare", "send", "confirm", "download", "push", "exhaust_quota", "restart_auto",
+            ["prepare", "send", "confirm", "download", "push", "exhaust_quota", "zero_quota", "restart_auto",
              "restart_same_account", "next_task"],
             start=1,
         ):
-            await first.locator(
-                "#doubao-manager-extension-root"
-            ).locator(f'[data-task-action="{action}"]').click()
+            if action in ("exhaust_quota", "zero_quota"):
+                await first.get_by_role("combobox", name="额度清理").select_option(action)
+            else:
+                await first.locator(
+                    "#doubao-manager-extension-root"
+                ).locator(f'[data-task-action="{action}"]').click()
             for _ in range(50):
                 if len(POSTS) >= index:
                     break
@@ -322,6 +330,7 @@ async def check() -> None:
             "/api/v1/videos/generations/job-a/recall?force_redownload=true",
             "/api/v1/videos/generations/job-a/push-result",
             "/api/v1/videos/generations/__exhaust_quota__job-a/dispatch",
+            "/api/v1/videos/generations/__zero_quota__job-a/dispatch",
             "/api/v1/videos/generations/job-a/restart-auto",
             "/api/v1/videos/generations/job-a/restart-auto?keep_account=true",
             "/api/v1/videos/generations/job-a/dispatch-next",
