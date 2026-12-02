@@ -172,15 +172,24 @@
     });
     const bindTaskButtons = () => {
       const quotaMenu = root.querySelector(".db-quota-menu");
-      quotaMenu?.addEventListener("change", () => {
-        const action = quotaMenu.value;
-        quotaMenu.value = "";
-        if (action && actionHandler) actionHandler(action, "", currentJobId);
+      const quotaToggle = quotaMenu?.querySelector("summary");
+      quotaMenu?.addEventListener("focusout", event => {
+        if (!quotaMenu.contains(event.relatedTarget)) quotaMenu.open = false;
+      });
+      quotaMenu?.addEventListener("keydown", event => {
+        if (event.key !== "Escape" || !quotaMenu.open) return;
+        event.stopPropagation();
+        quotaToggle.focus();
+        quotaMenu.open = false;
       });
       root.querySelectorAll("[data-task-action]").forEach(button => {
         button.addEventListener("click", () => {
           if (button.disabled || !actionHandler) return;
           if (button.dataset.taskAction === "next_task") return runNextTask();
+          if (quotaMenu?.contains(button)) {
+            quotaToggle.focus();
+            quotaMenu.open = false;
+          }
           const preset = root.querySelector('[data-role="confirmation-preset"]');
           actionHandler(button.dataset.taskAction, preset?.value || "", currentJobId);
         });
@@ -230,21 +239,23 @@
           </button>`).join("");
         const manualControls = task.manual_controls || [];
         const zeroQuota = manualControls.find(control => control.key === "zero_quota");
-        const controls = manualControls.map(control => {
-          if (control === zeroQuota) return "";
-          if (control.key === "exhaust_quota" && zeroQuota) {
-            return `<select class="db-manual-control db-quota-menu" aria-label="${escapeHtml(control.label)}"
-              ${control.enabled || zeroQuota.enabled ? "" : "disabled"}
-              title="${escapeHtml(control.enabled ? control.confirm : control.reason)}">
-              <option value="">${escapeHtml(control.label)}</option>
-              <option value="exhaust_quota" ${control.enabled ? "" : "disabled"}>比任务时长少 1 秒</option>
-              <option value="zero_quota" ${zeroQuota.enabled ? "" : "disabled"}>${escapeHtml(zeroQuota.label)}</option>
-            </select>`;
-          }
-          const button = `
+        const manualButton = control => `
           <button type="button" class="db-manual-control" data-task-action="${escapeHtml(control.key)}"
             data-base-disabled="${!control.enabled}" ${control.enabled ? "" : "disabled"}
             title="${escapeHtml(control.enabled ? control.confirm : control.reason)}">${escapeHtml(control.label)}</button>`;
+        const controls = manualControls.map(control => {
+          if (control === zeroQuota) return "";
+          const button = manualButton(control);
+          if (control.key === "exhaust_quota" && zeroQuota) {
+            const toggle = zeroQuota.enabled
+              ? `<details class="db-quota-menu">
+                  <summary class="db-manual-control db-quota-toggle" aria-label="更多额度操作" title="更多额度操作"></summary>
+                  ${manualButton(zeroQuota)}
+                </details>`
+              : `<button type="button" class="db-manual-control db-quota-toggle" aria-label="更多额度操作"
+                  title="${escapeHtml(zeroQuota.reason)}" disabled></button>`;
+            return `<div class="db-quota-controls">${button}${toggle}</div>`;
+          }
           return control.key === "next_task" ? `<div class="db-next-row">${button}</div>` : button;
         }).join("");
         const events = (task.events || []).slice(-5).reverse().map(event => `

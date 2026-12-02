@@ -182,7 +182,7 @@ async def verify_context(
     assert "账号 B" in second_text and "job-b" in second_text and "账号 A" not in second_text
     for label in [
         "提交素材", "确认发送", "发送确认语", "下载视频", "推送服务器",
-        "额度清理", "比任务时长少 1 秒", "额度清 0", "换号自动执行", "本号重新执行", "下一个任务",
+        "额度清理", "额度清 0", "换号自动执行", "本号重新执行", "下一个任务",
     ]:
         assert label in first_text
     if not restarted:
@@ -221,8 +221,20 @@ async def verify_context(
              "restart_same_account", "next_task"],
             start=1,
         ):
-            if action in ("exhaust_quota", "zero_quota"):
-                await first.get_by_role("combobox", name="额度清理").select_option(action)
+            if action == "exhaust_quota":
+                await first.get_by_role("button", name="额度清理", exact=True).click()
+            elif action == "zero_quota":
+                menu = first.locator(".db-quota-menu")
+                toggle = menu.locator("summary")
+                zero = menu.get_by_role("button", name="额度清 0", exact=True)
+                await expect(zero).to_be_hidden()
+                await toggle.click()
+                await expect(menu.locator("button")).to_have_text(["额度清 0"])
+                await zero.press("Escape")
+                await expect(zero).to_be_hidden()
+                await toggle.click()
+                await zero.click()
+                await expect(zero).to_be_hidden()
             else:
                 await first.locator(
                     "#doubao-manager-extension-root"

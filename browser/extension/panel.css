@@ -35,10 +35,16 @@ footer.is-error { color: #fb7185; }
 .db-manual-control:hover:not(:disabled) { color: #e0f2fe; background: rgba(14,165,233,.22); box-shadow: 0 6px 15px rgba(3,105,161,.16); }
 .db-manual-control[data-task-action="restart_auto"] { color: #ddd6fe; background: rgba(139,92,246,.13); }
 .db-manual-control[data-task-action="restart_auto"]:hover:not(:disabled) { color: #ede9fe; background: rgba(139,92,246,.24); box-shadow: 0 6px 15px rgba(109,40,217,.18); }
-.db-manual-control[data-task-action="exhaust_quota"], .db-quota-menu { color: #fde68a; background: rgba(245,158,11,.13); }
-.db-manual-control[data-task-action="exhaust_quota"]:hover:not(:disabled), .db-quota-menu:hover:not(:disabled) { color: #fef3c7; background: rgba(245,158,11,.24); box-shadow: 0 6px 15px rgba(180,83,9,.18); }
-.db-quota-menu { border: 0; font-family: inherit; cursor: pointer; }
-.db-quota-menu option { color: #fde68a; background: #171d29; }
+.db-quota-controls { display: inline-flex; gap: 1px; }
+.db-quota-controls>.db-manual-control:first-child { border-radius: 7px 0 0 7px; }
+.db-quota-controls .db-manual-control { color: #fde68a; background: rgba(245,158,11,.13); }
+.db-quota-controls .db-manual-control:hover:not(:disabled) { color: #fef3c7; background: rgba(245,158,11,.24); }
+.db-quota-menu { position: relative; }
+.db-quota-toggle { display: grid; box-sizing: border-box; height: 100%; place-items: center; border-radius: 0 7px 7px 0; list-style: none; cursor: pointer; }
+.db-quota-toggle::after { content: ""; border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; }
+.db-quota-menu>summary:focus-visible { outline: 2px solid rgba(129,140,248,.9); outline-offset: 2px; }
+.db-quota-menu>button[data-task-action="zero_quota"] { position: absolute; z-index: 1; top: calc(100% + 3px); right: 0; white-space: nowrap; background: #302618; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
+.db-quota-menu>button[data-task-action="zero_quota"]:hover:not(:disabled) { background: #49351b; }
 .db-manual-control[data-task-action="next_task"] { color: #bbf7d0; background: rgba(34,197,94,.12); }
 .db-manual-control[data-task-action="next_task"]:hover:not(:disabled) { color: #dcfce7; background: rgba(34,197,94,.22); box-shadow: 0 6px 15px rgba(21,128,61,.18); }
 .db-next-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: 100%; }
