@@ -33,10 +33,27 @@ if errorlevel 1 (
   exit /b 1
 )
 
-rem 启动前释放被残留进程占用的 8765 端口（避免 WinError 10048）
-for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":8765" ^| findstr "LISTENING"') do (
-  echo 检测到残留进程 PID %%P 占用 8765 端口，正在结束...
-  taskkill /f /pid %%P >nul 2>nul
+rem 只结束本项目的旧服务，等待退出后再启动
+powershell.exe -NoProfile -Command ^
+  "$ErrorActionPreference = 'Stop';" ^
+  "$pythonPath = (Resolve-Path '.venv\Scripts\python.exe').Path;" ^
+  "$uvicornArgs = '\s-m\s+uvicorn\s+app:app\s+--app-dir\s+src\s+--host\s+127\.0\.0\.1\s+--port\s+8765\s*$';" ^
+  "$listenerQuery = @{ Namespace = 'root/StandardCimv2'; ClassName = 'MSFT_NetTCPConnection'; Filter = 'LocalPort = 8765 AND State = 2 AND (LocalAddress = ''127.0.0.1'' OR LocalAddress = ''0.0.0.0'')' };" ^
+  "foreach ($ownerId in ((Get-CimInstance @listenerQuery).OwningProcess | Sort-Object -Unique)) {" ^
+  "  $process = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $ownerId);" ^
+  "  if (!$process) { continue };" ^
+  "  $parent = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $process.ParentProcessId);" ^
+  "  if ($process.CommandLine -notmatch $uvicornArgs -or $pythonPath -notin ($process.ExecutablePath, $parent.ExecutablePath)) { throw ('Port 8765 is in use by another process (PID ' + $ownerId + ').') };" ^
+  "  Write-Host ('Stopping the previous Doubao Account Desk instance (PID ' + $ownerId + ')...');" ^
+  "  $service = Get-Process -Id $ownerId;" ^
+  "  Stop-Process -InputObject $service -Force;" ^
+  "  if (!$service.WaitForExit(10000)) { throw ('Timed out waiting for PID ' + $ownerId + ' to exit.') };" ^
+  "};" ^
+  "if (Get-CimInstance @listenerQuery) { throw 'Port 8765 is still in use.' }"
+if errorlevel 1 (
+  echo [ERROR] 无法释放 8765 端口，未启动服务。
+  pause
+  exit /b 1
 )
 
 start "Doubao Account Desk" cmd /c "timeout /t 2 >nul & start http://127.0.0.1:8765"
