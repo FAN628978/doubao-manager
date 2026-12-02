@@ -21,7 +21,12 @@ from pydantic import BaseModel, Field
 from playwright.async_api import async_playwright, BrowserContext, Playwright
 
 from doubao_manager.account_names import read_doubao_account_name
-from doubao_manager.chrome_runtime import extension_launch_args, resolve_project_chrome
+from doubao_manager.chrome_runtime import (
+    extension_launch_args,
+    resolve_project_chrome,
+    set_doubao_zoom_preferences,
+)
+from doubao_manager.web.schema import read_browser_zoom_percent
 
 from doubao_manager.windows_taskbar import (
     account_title_prefix,
@@ -513,6 +518,10 @@ async def open_account_browser(account_id: str) -> BrowserContext:
         download_dir = (DOWNLOADS_DIR / account_id).resolve()
         profile_dir.mkdir(parents=True, exist_ok=True)
         download_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            set_doubao_zoom_preferences(profile_dir, read_browser_zoom_percent(db))
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            logger.warning("无法预设豆包页面缩放，将由浏览器扩展应用：%s", exc)
         try:
             project_browser = resolve_project_chrome(APP_DIR)
             browser_options = (

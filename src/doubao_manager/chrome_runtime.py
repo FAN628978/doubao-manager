@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.request
 import zipfile
 import ctypes
@@ -88,6 +90,56 @@ def extension_launch_args(project_root: Path) -> list[str]:
         return []
     path = str(extension)
     return [f"--disable-extensions-except={path}", f"--load-extension={path}"]
+
+
+def _read_chrome_preferences(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Invalid Chrome {path.name}")
+    return value
+
+
+def set_doubao_zoom_preferences(profile_root: Path, zoom_percent: int) -> None:
+    """Seed the account Chrome profile before its browser process starts."""
+    state = _read_chrome_preferences(profile_root / "Local State")
+    profile = state.get("profile")
+    name = profile.get("last_used") if isinstance(profile, dict) else None
+    if not isinstance(name, str) or name in ("", ".", "..") or Path(name).name != name:
+        name = "Default"
+    path = profile_root / name / "Preferences"
+    if not path.resolve().is_relative_to(profile_root.resolve()):
+        raise ValueError("Chrome Preferences escapes the account profile")
+    preferences = _read_chrome_preferences(path)
+    levels = preferences
+    # Chromium encodes the empty relative path of the default storage partition as "x".
+    for key in ("partition", "per_host_zoom_levels", "x"):
+        levels = levels.setdefault(key, {})
+        if not isinstance(levels, dict):
+            raise ValueError(f"Invalid Chrome zoom preference: {key}")
+
+    level = math.log(zoom_percent / 100, 1.2)
+    # Chrome records preference timestamps in microseconds since 1601-01-01 UTC.
+    last_modified = str(time.time_ns() // 1000 + 11_644_473_600_000_000)
+    changed = False
+    for host in ("doubao.com", "www.doubao.com"):
+        entry = levels.get(host)
+        entry = entry if isinstance(entry, dict) else {}
+        current = entry.get("zoom_level")
+        if type(current) in (int, float) and math.isclose(current, level, abs_tol=1e-9):
+            continue
+        levels[host] = {**entry, "zoom_level": level, "last_modified": last_modified}
+        changed = True
+    if not changed:
+        return
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".zoom-", dir=path.parent) as temp:
+        temporary = Path(temp) / path.name
+        temporary.write_text(json.dumps(preferences, separators=(",", ":")), encoding="utf-8")
+        os.replace(temporary, path)
 
 
 def browser_version(executable: Path) -> str:

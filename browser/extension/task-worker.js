@@ -48,16 +48,12 @@ const handlers = {
   async "settings.browserZoom"() {
     const settings = await localApi("/api/settings/browser-zoom", {
       cache: "no-store", signal: AbortSignal.timeout(2000)
-    }).catch(() => null);
-    if (isZoomPercent(settings?.zoom_percent)) {
-      await chrome.storage.local.set({browserZoomPercent: settings.zoom_percent});
-      return settings.zoom_percent;
-    }
-    const {browserZoomPercent} = await chrome.storage.local.get("browserZoomPercent");
-    return isZoomPercent(browserZoomPercent) ? browserZoomPercent : 75;
+    });
+    if (!isZoomPercent(settings?.zoom_percent)) throw new Error("无效的页面缩放比例");
+    return settings.zoom_percent;
   },
   async "task.applyZoom"(message, sender) {
-    const zoomPercent = message.zoomPercent ?? 75;
+    const zoomPercent = message.zoomPercent;
     if (!isZoomPercent(zoomPercent)) throw new Error("无效的页面缩放比例");
     const tabId = sender.tab.id;
     await chrome.tabs.setZoomSettings(tabId, {mode: "automatic", scope: "per-origin"});

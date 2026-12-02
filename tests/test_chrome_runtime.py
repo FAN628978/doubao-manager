@@ -16,6 +16,7 @@ from doubao_manager.chrome_runtime import (
     chrome_platform,
     install_project_chrome,
     resolve_project_chrome,
+    set_doubao_zoom_preferences,
 )
 
 
@@ -68,6 +69,28 @@ def test_account_navigation_error_retains_connected_window(monkeypatch):
 
     context.close.assert_not_awaited()
     assert application.open_contexts["account_1"] is context
+
+
+def test_startup_zoom_updates_only_doubao_in_the_last_used_profile(tmp_path):
+    (tmp_path / "Local State").write_text('{"profile":{"last_used":"Profile 1"}}', encoding="utf-8")
+    profile = tmp_path / "Profile 1"
+    profile.mkdir()
+    path = profile / "Preferences"
+    old = {
+        "profile": {"name": "Existing"},
+        "partition": {"per_host_zoom_levels": {"x": {"example.test": {"zoom_level": 1}}}},
+    }
+    path.write_text(json.dumps(old), encoding="utf-8")
+
+    set_doubao_zoom_preferences(tmp_path, 90)
+
+    updated = json.loads(path.read_text(encoding="utf-8"))
+    assert updated["profile"] == old["profile"]
+    levels = updated["partition"]["per_host_zoom_levels"]["x"]
+    assert levels["example.test"] == {"zoom_level": 1}
+    for host in ("doubao.com", "www.doubao.com"):
+        assert 1.2 ** levels[host]["zoom_level"] == pytest.approx(0.9)
+    assert not (tmp_path / "Default").exists()
 
 
 def test_install_and_reuse_project_chrome(tmp_path):

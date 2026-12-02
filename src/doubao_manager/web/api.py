@@ -74,6 +74,7 @@ from .quota import (
     settle_quota,
 )
 from .schema import default_processing_limit, ensure_schema as ensure_web_schema
+from .schema import read_browser_zoom_percent
 from .utils import adaptive_poll, automatic_step_delay, concise_job_title, error_code_from_exception, safe, set_job_page_title, ts
 
 logger = logging.getLogger(__name__)
@@ -848,16 +849,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     @app.get("/api/settings/browser-zoom", tags=["Local Settings"])
     async def get_browser_zoom() -> BrowserZoomSetting:
         ensure_schema()
-        with db() as c:
-            row = c.execute(
-                "SELECT value FROM local_settings WHERE key='browser_zoom_percent'"
-            ).fetchone()
-        if row:
-            try:
-                return BrowserZoomSetting(zoom_percent=int(row["value"]))
-            except ValueError:
-                pass
-        return BrowserZoomSetting(zoom_percent=75)
+        return BrowserZoomSetting(zoom_percent=read_browser_zoom_percent(db))
 
     @app.put("/api/settings/browser-zoom", tags=["Local Settings"])
     async def update_browser_zoom(payload: BrowserZoomSetting) -> BrowserZoomSetting:

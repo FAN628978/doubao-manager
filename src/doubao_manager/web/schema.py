@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 from .config import CHAT_PAGE_URL, CONFIRM_ANSWER
+from .models import BrowserZoomSetting
 from .utils import ts
 
 
@@ -15,6 +16,19 @@ def default_processing_limit() -> int:
         return max(0, int(raw))
     except (TypeError, ValueError):
         return DEFAULT_PROCESSING_LIMIT
+
+
+def read_browser_zoom_percent(db) -> int:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT value FROM local_settings WHERE key='browser_zoom_percent'"
+        ).fetchone()
+    if row:
+        try:
+            return BrowserZoomSetting(zoom_percent=int(row["value"])).zoom_percent
+        except ValueError:
+            pass
+    return 75
 
 
 def ensure_schema(db) -> None:
