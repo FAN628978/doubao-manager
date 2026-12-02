@@ -11,6 +11,7 @@ SETTING_KEYS = (
     "accepting_tasks",
     "next_task_timer",
     "auto_switch_on_exception",
+    "browser_zoom_percent",
     "default_confirmation_preset_id",
     "ignore_quota_check",
     "processing_limit",

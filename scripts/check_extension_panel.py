@@ -27,6 +27,7 @@ POSTS: list[str] = []
 EMPTY_QUEUE = threading.Event()
 TIMER = {"enabled": False, "interval_seconds": 60, "deadline_ms": 0, "revision": 0}
 LIMIT = {"processing_limit": 2}
+ZOOM = {"zoom_percent": 75}
 
 
 def payload(token: str) -> dict:
@@ -83,6 +84,9 @@ class Handler(BaseHTTPRequestHandler):
         token = parse_qs(parsed.query).get("binding_token", [""])[0]
         if parsed.path == "/api/v1/extension/tasks/resolve" and token in TOKENS:
             body = json.dumps(payload(token), ensure_ascii=False).encode()
+            self.send_response(200)
+        elif parsed.path == "/api/settings/browser-zoom":
+            body = json.dumps(ZOOM).encode()
             self.send_response(200)
         else:
             body = json.dumps({"detail": "not found"}).encode()
@@ -168,6 +172,7 @@ async def verify_context(
             arg=default_scale * factor, timeout=8000,
         )
 
+    zoom_factor = ZOOM["zoom_percent"] / 100
     if not restarted:
         async def mock_unbound(route):
             await route.fulfill(content_type="text/html", body="<!doctype html><title>Unbound</title>")
@@ -177,7 +182,7 @@ async def verify_context(
             ("https://doubao.com/chat/unbound", 0.75),
             ("https://example.test/", 1),
         ]:
-            await first.route(url, mock_unbound)
+            await context.route(url, mock_unbound)
             await first.goto(url)
             await expect_zoom(first, factor)
             if factor == 0.75:
@@ -198,8 +203,8 @@ async def verify_context(
     await first.reload()
     second = await context.new_page()
     await second.goto("https://www.doubao.com/chat/mock/b")
-    await expect_zoom(first, 0.75)
-    await expect_zoom(second, 0.75)
+    await expect_zoom(first, zoom_factor)
+    await expect_zoom(second, zoom_factor)
 
     async def panel_text(page):
         await page.wait_for_function(
@@ -318,6 +323,14 @@ async def verify_context(
         assert await first.locator(
             "#doubao-manager-extension-root"
         ).locator('[data-role="confirm"]').count() == 0
+        ZOOM["zoom_percent"] = 90
+        await first.reload()
+        await expect_zoom(first, 0.9)
+        await expect_zoom(second, 0.9)
+        unbound = await context.new_page()
+        await unbound.goto("https://doubao.com/chat/unbound")
+        await expect_zoom(unbound, 0.9)
+        await unbound.close()
     if restarted:
         assert "job-a" in first_text
         assert context.service_workers[0].url.endswith("/cached-worker.js")
@@ -333,6 +346,32 @@ async def verify_context(
     )
     assert not first.is_closed() and not second.is_closed()
     await context.close()
+
+
+async def verify_saved_zoom(playwright, executable: Path, profile: str) -> None:
+    context = await playwright.chromium.launch_persistent_context(
+        profile, executable_path=str(executable), headless=True, args=["--disable-extensions"],
+    )
+    try:
+        page = context.pages[0] if context.pages else await context.new_page()
+        await page.goto("about:blank")
+        default_scale = await page.evaluate("window.devicePixelRatio")
+
+        async def mock_page(route):
+            await route.fulfill(content_type="text/html", body="<!doctype html><title>Saved zoom</title>")
+
+        for url, factor in [
+            ("https://www.doubao.com/chat/new-window", 0.9),
+            ("https://doubao.com/chat/new-window", 0.9),
+            ("https://example.test/", 1),
+        ]:
+            await page.route(url, mock_page)
+            await page.goto(url)
+            scale = await page.evaluate("window.devicePixelRatio")
+            assert abs(scale - default_scale * factor) < 0.001, f"{url}: unexpected zoom {scale / default_scale}"
+        assert not context.service_workers
+    finally:
+        await context.close()
 
 
 async def check() -> None:
@@ -367,11 +406,13 @@ async def check() -> None:
                     worker = old.service_workers[0] if old.service_workers else await old.wait_for_event("serviceworker")
                     assert worker.url.endswith("/background.js")
                     assert await worker.evaluate("chrome.runtime.getManifest().version") == "1.0.5"
+                    await worker.evaluate("base => chrome.storage.local.set({apiBase: base})", api_base)
                 finally:
                     await old.close()
                 legacy_worker.unlink()
                 shutil.copy2(source / "manifest.json", extension / "manifest.json")
                 await verify_context(playwright, executable, profile, api_base, root)
+                await verify_saved_zoom(playwright, executable, profile)
                 # Pair the current panel with a worker lacking processingLimit.update.
                 cached_manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
                 cached_manifest["background"]["service_worker"] = "cached-worker.js"

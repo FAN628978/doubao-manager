@@ -11,6 +11,7 @@
   state.settingAutoExecution=false;
   state.videoSubmitEntry='home';
   state.videoModel='Seedance 2.0 Fast';
+  state.browserZoomPercent=75;
   state.autoSwitchOnException=false;
   state.settingAutoSwitchOnException=false;
   state.accountPage=1;
@@ -169,12 +170,13 @@
   let refreshing=null;
   async function loadState(){
     const [accounts,jobs,stats,settings,acceptanceSettings,timerSettings,scheduledDispatchSettings,
-      modelSettings,limitSettings,autoSwitchSettings,entrySettings]=await Promise.all([
+      modelSettings,limitSettings,autoSwitchSettings,entrySettings,zoomSettings]=await Promise.all([
       api('/api/accounts'),api('/api/jobs'),api('/api/stats'),
       api('/api/settings/video-submit-mode'),api('/api/settings/task-acceptance'),
       api('/api/settings/next-task-timer'),api('/api/settings/scheduled-dispatch'),
       api('/api/settings/video-models'),api('/api/settings/processing-limit'),
-      api('/api/settings/auto-switch-on-exception'),api('/api/settings/video-submit-entry')
+      api('/api/settings/auto-switch-on-exception'),api('/api/settings/video-submit-entry'),
+      api('/api/settings/browser-zoom')
     ]);
     state.accounts=accounts;
     state.jobs=jobs;
@@ -189,6 +191,7 @@
     state.scheduledDispatchLastDate=scheduledDispatchSettings.scheduled_dispatch_last_date||'';
     state.videoSubmitEntry=entrySettings.submit_entry;
     state.videoModel=modelSettings.model||'Seedance 2.0 Fast';
+    state.browserZoomPercent=zoomSettings.zoom_percent;
     state.processingLimit=Number(limitSettings.processing_limit)||0;
     state.autoSwitchOnException=Boolean(autoSwitchSettings.auto_switch_on_exception);
     const existing=new Set(jobs.map(j=>j.id));
@@ -245,6 +248,8 @@
     state.settingAutoSwitchOnException=state.autoSwitchOnException;
     $('videoSubmitEntrySetting').value=state.videoSubmitEntry;
     $('videoModelSetting').value=state.videoModel;
+    state.browserZoomAtOpen=state.browserZoomPercent;
+    $('browserZoomSetting').value=String(state.browserZoomAtOpen);
     $('processingLimitSetting').value=String(state.processingLimit);
     $('autoDispatchIntervalSetting').value=String(state.autoDispatchIntervalSeconds);
     $('scheduledDispatchTimeSetting').value=state.scheduledDispatchTime;
@@ -319,11 +324,12 @@
     const mode=state.settingAutoExecution?'auto':'manual';
     const videoSubmitEntry=$('videoSubmitEntrySetting').value;
     const videoModel=$('videoModelSetting').value;
+    const zoomPercent=$('browserZoomSetting').valueAsNumber;
     const limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0));
     const autoSwitchOnException=Boolean(state.settingAutoSwitchOnException);
     try{
       const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,
-        limitResult,autoSwitchResult,entryResult]=await Promise.all([
+        limitResult,autoSwitchResult,entryResult,zoomResult]=await Promise.all([
         api('/api/settings/task-acceptance',{method:'PUT',body:JSON.stringify({accepting_tasks:acceptingTasks})}),
         saveGlobalTimer(autoDispatch,dispatchInterval),
         api('/api/settings/scheduled-dispatch',{method:'PUT',body:JSON.stringify({
@@ -333,7 +339,10 @@
         api('/api/settings/video-models',{method:'PUT',body:JSON.stringify({model:videoModel})}),
         api('/api/settings/processing-limit',{method:'PUT',body:JSON.stringify({processing_limit:limit})}),
         api('/api/settings/auto-switch-on-exception',{method:'PUT',body:JSON.stringify({auto_switch_on_exception:autoSwitchOnException})}),
-        api('/api/settings/video-submit-entry',{method:'PUT',body:JSON.stringify({submit_entry:videoSubmitEntry})})
+        api('/api/settings/video-submit-entry',{method:'PUT',body:JSON.stringify({submit_entry:videoSubmitEntry})}),
+        zoomPercent===state.browserZoomAtOpen?null:api('/api/settings/browser-zoom',{
+          method:'PUT',body:JSON.stringify({zoom_percent:zoomPercent})
+        })
       ]);
       state.acceptingTasks=acceptanceResult.accepting_tasks!==false;
       state.globalTimerDeadline=timerResult.deadline_ms;
@@ -345,6 +354,7 @@
       state.submitMode=modeResult.submit_mode;
       state.videoSubmitEntry=entryResult.submit_entry;
       state.videoModel=modelResult.model;
+      if(zoomResult)state.browserZoomPercent=zoomResult.zoom_percent;
       state.processingLimit=limitResult.processing_limit;
       state.autoSwitchOnException=Boolean(autoSwitchResult.auto_switch_on_exception);
       closeModal('submitModeModal');

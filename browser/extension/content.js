@@ -2,6 +2,20 @@
   if (globalThis.__DOUBAO_TASK_PANEL_MOUNTED__) return;
   globalThis.__DOUBAO_TASK_PANEL_MOUNTED__ = true;
 
+  const send = message => new Promise(resolve => {
+    chrome.runtime.sendMessage(message, response => resolve(
+      chrome.runtime.lastError ? {ok: false, error: chrome.runtime.lastError.message} : response
+    ));
+  });
+  const applyPageZoom = async () => {
+    const settings = await send({type: "settings.browserZoom"}).catch(() => null);
+    const applied = settings?.ok && await send({
+      type: "task.applyZoom", zoomPercent: settings.data
+    }).catch(() => null);
+    if (!applied?.ok) setTimeout(applyPageZoom, 3000);
+  };
+  applyPageZoom();
+
   function mount() {
     if (!document.documentElement || document.getElementById("doubao-manager-extension-root")) return;
     const host = document.createElement("div");
@@ -12,19 +26,7 @@
     chrome.runtime.sendMessage({type: "settings.get"}, () => void chrome.runtime.lastError);
 
     let bindingToken = "";
-    let zoomRequested = false;
     let resolving = false;
-    const send = message => new Promise(resolve => {
-      chrome.runtime.sendMessage(message, response => resolve(
-        chrome.runtime.lastError ? {ok: false, error: chrome.runtime.lastError.message} : response
-      ));
-    });
-    const applyPageZoom = async () => {
-      if (zoomRequested) return;
-      zoomRequested = true;
-      const response = await send({type: "task.applyZoom"}).catch(() => null);
-      zoomRequested = Boolean(response?.ok);
-    };
     const pageToken = () => (document.querySelector('meta[name="doubao-manager-task-binding"]')?.content || "").trim();
     const sync = async () => {
       const token = pageToken();
@@ -82,18 +84,8 @@
     }).observe(document.documentElement, {
       childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "data-testid"]
     });
-    window.addEventListener("pageshow", event => {
-      if (event.persisted) {
-        zoomRequested = false;
-        applyPageZoom();
-      }
-    });
-    applyPageZoom();
     sync();
-    setInterval(() => {
-      applyPageZoom();
-      sync();
-    }, 3000);
+    setInterval(sync, 3000);
   }
 
   if (document.documentElement) mount();

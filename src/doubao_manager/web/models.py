@@ -103,6 +103,10 @@ class VideoModelSetting(BaseModel):
     model: Literal["Seedance 2.0 Fast"]
 
 
+class BrowserZoomSetting(BaseModel):
+    zoom_percent: int = Field(strict=True, ge=25, le=500)
+
+
 class ProcessingLimitSetting(BaseModel):
     processing_limit: int = Field(ge=0)
 

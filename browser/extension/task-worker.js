@@ -1,5 +1,7 @@
 import {localApi, updateSettings} from "./api.js";
 
+const isZoomPercent = value => Number.isInteger(value) && value >= 25 && value <= 500;
+
 const taskActions = {
   dispatch: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/dispatch`, {method: "POST"}),
   prepare: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/prepare-manual`, {method: "POST"}),
@@ -43,10 +45,23 @@ const handlers = {
     await chrome.runtime.openOptionsPage();
     return {opened: true};
   },
-  async "task.applyZoom"(_message, sender) {
+  async "settings.browserZoom"() {
+    const settings = await localApi("/api/settings/browser-zoom", {
+      cache: "no-store", signal: AbortSignal.timeout(2000)
+    }).catch(() => null);
+    if (isZoomPercent(settings?.zoom_percent)) {
+      await chrome.storage.local.set({browserZoomPercent: settings.zoom_percent});
+      return settings.zoom_percent;
+    }
+    const {browserZoomPercent} = await chrome.storage.local.get("browserZoomPercent");
+    return isZoomPercent(browserZoomPercent) ? browserZoomPercent : 75;
+  },
+  async "task.applyZoom"(message, sender) {
+    const zoomPercent = message.zoomPercent ?? 75;
+    if (!isZoomPercent(zoomPercent)) throw new Error("无效的页面缩放比例");
     const tabId = sender.tab.id;
-    await chrome.tabs.setZoomSettings(tabId, {mode: "automatic", scope: "per-tab"});
-    await chrome.tabs.setZoom(tabId, 0.75);
+    await chrome.tabs.setZoomSettings(tabId, {mode: "automatic", scope: "per-origin"});
+    await chrome.tabs.setZoom(tabId, zoomPercent / 100);
   },
   async "task.resolve"(message) {
     return localApi(`/api/v1/extension/tasks/resolve?binding_token=${encodeURIComponent(message.bindingToken || "")}`);

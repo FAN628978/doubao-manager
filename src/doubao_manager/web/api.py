@@ -47,6 +47,7 @@ from .models import (
     AutoDispatchIntervalSetting,
     AutoDispatchSetting,
     AutoSwitchOnExceptionSetting,
+    BrowserZoomSetting,
     ConfirmationPresetInput,
     ConfirmationSendRequest,
     IgnoreQuotaSetting,
@@ -843,6 +844,31 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "model": payload.model,
             "available_models": list(VIDEO_MODELS),
         }
+
+    @app.get("/api/settings/browser-zoom", tags=["Local Settings"])
+    async def get_browser_zoom() -> BrowserZoomSetting:
+        ensure_schema()
+        with db() as c:
+            row = c.execute(
+                "SELECT value FROM local_settings WHERE key='browser_zoom_percent'"
+            ).fetchone()
+        if row:
+            try:
+                return BrowserZoomSetting(zoom_percent=int(row["value"]))
+            except ValueError:
+                pass
+        return BrowserZoomSetting(zoom_percent=75)
+
+    @app.put("/api/settings/browser-zoom", tags=["Local Settings"])
+    async def update_browser_zoom(payload: BrowserZoomSetting) -> BrowserZoomSetting:
+        ensure_schema()
+        with db() as c:
+            c.execute(
+                "INSERT INTO local_settings(key,value) VALUES('browser_zoom_percent',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(payload.zoom_percent),),
+            )
+        return payload
 
     @app.get("/api/settings/processing-limit", tags=["Local Settings"])
     async def get_processing_limit():

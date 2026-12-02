@@ -635,6 +635,18 @@ def test_queued_jobs_use_the_saved_submit_entry_when_they_start(bridge, mode):
         assert client.get(settings_url).json() == {"submit_entry": "home"}
 
 
+def test_browser_zoom_setting_defaults_validates_and_persists(bridge):
+    path = "/api/settings/browser-zoom"
+    with bridge["client"] as client:
+        assert client.get(path).json() == {"zoom_percent": 75}
+        assert client.put(path, json={"zoom_percent": 90}).json() == {"zoom_percent": 90}
+        for invalid in (24, 501, 75.5, True, "90"):
+            assert client.put(path, json={"zoom_percent": invalid}).status_code == 422
+
+    with bridge["session"]() as client:
+        assert client.get(path).json() == {"zoom_percent": 90}
+
+
 def test_auto_dispatch_interval_defaults_and_persists(bridge):
     client = bridge["client"]
     assert client.get("/api/settings/auto-dispatch-interval").json() == {

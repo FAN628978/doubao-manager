@@ -98,6 +98,8 @@ class Server:
         self.video_submit_entry_updates = []
         self.video_model = "Seedance 2.0 Fast"
         self.video_model_updates = []
+        self.browser_zoom_percent = 75
+        self.browser_zoom_updates = []
         self.ignore_quota_check = False
         self.ignore_quota_updates = []
         self.auto_switch_on_exception = False
@@ -228,6 +230,13 @@ class Server:
                     ],
                 }),
             )
+        elif url.endswith("/api/settings/browser-zoom"):
+            if route.request.method == "PUT":
+                body = json.loads(route.request.post_data or "{}")
+                self.browser_zoom_percent = body["zoom_percent"]
+                self.browser_zoom_updates.append(self.browser_zoom_percent)
+            await route.fulfill(status=200, content_type="application/json",
+                                body=_json({"zoom_percent": self.browser_zoom_percent}))
         elif url.endswith("/api/settings/processing-limit"):
             await route.fulfill(status=200, content_type="application/json",
                                 body=_json({"processing_limit": 3}))
@@ -1195,6 +1204,7 @@ def test_automation_switches_are_saved_independently():
                 ]
                 assert await page.input_value("#videoModelSetting") == "Seedance 2.0 Fast"
                 assert await page.input_value("#videoSubmitEntrySetting") == "home"
+                assert await page.input_value("#browserZoomSetting") == "75"
                 assert await page.locator("#submitModeModal").get_by_text("会员", exact=False).count() == 0
 
                 await page.click("#autoDispatchSettingToggle")
@@ -1225,6 +1235,7 @@ def test_automation_switches_are_saved_independently():
                 assert next_day_countdown == "距离下次执行还有 23:15:00"
                 await page.select_option("#videoModelSetting", "Seedance 2.0 Fast")
                 await page.select_option("#videoSubmitEntrySetting", "ai_creation")
+                await page.get_by_label("豆包页面缩放").fill("90")
                 assert not await page.is_checked("#autoDispatchSettingToggle")
                 assert await page.is_checked("#autoExecutionSettingToggle")
                 assert await page.inner_text("#dispatchFlowState") == "等待手动放行"
@@ -1238,6 +1249,7 @@ def test_automation_switches_are_saved_independently():
                 assert server.scheduled_dispatch_updates == [(True, "03:15")]
                 assert server.submit_mode_updates == ["auto"]
                 assert server.video_submit_entry_updates == ["ai_creation"]
+                assert server.browser_zoom_updates == [90]
                 assert server.video_model_updates == [
                     "Seedance 2.0 Fast"
                 ]
@@ -1258,6 +1270,7 @@ def test_automation_switches_are_saved_independently():
                 await page.wait_for_function("() => state.videoSubmitEntry === 'ai_creation'")
                 await page.evaluate("() => openSubmitModeSettings()")
                 assert await page.input_value("#videoSubmitEntrySetting") == "ai_creation"
+                assert await page.input_value("#browserZoomSetting") == "90"
             finally:
                 await browser.close()
 
