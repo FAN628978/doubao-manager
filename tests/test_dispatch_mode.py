@@ -133,8 +133,8 @@ def test_restart_excludes_original_account_even_with_more_quota(
     with bridge["client"] as client:
         with application.db() as conn:
             conn.execute(
-                "INSERT INTO accounts(id,name,note,profile_dir,created_at,priority) "
-                "VALUES('account_2','second','',?,'2026-01-02T00:00:00+00:00',1000)",
+                "INSERT INTO accounts(id,name,note,profile_dir,created_at) "
+                "VALUES('account_2','second','',?,'2026-01-02T00:00:00+00:00')",
                 (str(tmp_path / "p2"),),
             )
             conn.executemany(

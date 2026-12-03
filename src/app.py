@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import sys
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -18,9 +18,10 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from playwright.async_api import async_playwright, BrowserContext, Playwright
+from playwright.async_api import async_playwright, BrowserContext, Error as BrowserError, Playwright
 
 from doubao_manager.account_names import read_doubao_account_name
+from doubao_manager.login_methods import LoginRequired, read_login_methods
 from doubao_manager.chrome_runtime import (
     extension_launch_args,
     resolve_project_chrome,
@@ -119,7 +120,7 @@ def init_db() -> None:
                 follow_doubao_name INTEGER NOT NULL DEFAULT 1,
                 note TEXT NOT NULL DEFAULT '',
                 profile_dir TEXT NOT NULL,
-                priority INTEGER NOT NULL DEFAULT 0,
+                login_methods TEXT,
                 paused INTEGER NOT NULL DEFAULT 0,
                 archived INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -154,8 +155,8 @@ def init_db() -> None:
         account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(accounts)")}
         if "follow_doubao_name" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN follow_doubao_name INTEGER NOT NULL DEFAULT 1")
-        if "priority" not in account_columns:
-            conn.execute("ALTER TABLE accounts ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+        if "login_methods" not in account_columns:
+            conn.execute("ALTER TABLE accounts ADD COLUMN login_methods TEXT")
         if "paused" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
         # Persist only paths relative to the executable. This makes a copied data folder
@@ -252,11 +253,9 @@ class AccountCreate(BaseModel):
     name: Optional[str] = Field(default=None, max_length=80)
     follow_doubao_name: bool = True
     note: str = Field(default="", max_length=500)
-    priority: int = Field(default=0, ge=0, le=1000)
 
 
 class AccountSettings(BaseModel):
-    priority: int = Field(ge=0, le=1000)
     name: Optional[str] = Field(default=None, max_length=80)
     follow_doubao_name: Optional[bool] = None
 
@@ -298,12 +297,20 @@ JOB_DELETE_BLOCKED_STATUSES = {
 
 
 def account_row(row: sqlite3.Row) -> dict:
+    bindings = None
+    if row["login_methods"] is not None:
+        # Earlier profiles stored just the method names, without the displayed values.
+        bindings = [
+            {"method": item, "value": None} if isinstance(item, str) else item
+            for item in json.loads(row["login_methods"])
+        ]
     return {
         "id": row["id"],
         "name": row["name"],
         "follow_doubao_name": bool(row["follow_doubao_name"]),
         "note": row["note"],
-        "priority": int(row["priority"]),
+        "login_methods": [item["method"] for item in bindings] if bindings is not None else None,
+        "login_bindings": bindings,
         "paused": bool(row["paused"]),
         "archived": bool(row["archived"]),
         "profile_dir": row["profile_dir"],
@@ -370,7 +377,7 @@ def account_sequence(account_id: str) -> int:
     """Return the account's one-based position in the default account list."""
     with db() as conn:
         rows = conn.execute(
-            "SELECT id FROM accounts WHERE archived = 0 ORDER BY priority DESC, created_at DESC"
+            "SELECT id FROM accounts WHERE archived = 0 ORDER BY created_at DESC, rowid DESC"
         ).fetchall()
     return next((index for index, row in enumerate(rows, 1) if row["id"] == account_id), 0)
 
@@ -475,7 +482,7 @@ def clear_data_directory(path: Path) -> dict:
 
 
 
-async def open_account_browser(account_id: str) -> BrowserContext:
+async def open_account_browser(account_id: str, *, focus_existing: bool = True) -> BrowserContext:
     global playwright_runtime
     if playwright_runtime is None:
         raise HTTPException(status_code=503, detail="浏览器自动化服务尚未启动")
@@ -491,6 +498,8 @@ async def open_account_browser(account_id: str) -> BrowserContext:
                 if browser is not None and not browser.is_connected():
                     raise RuntimeError("浏览器进程已断开")
                 if existing.pages:
+                    if not focus_existing:
+                        return existing
                     page = existing.pages[0]
                     await page.bring_to_front()
                     if "doubao.com" not in (page.url or ""):
@@ -696,7 +705,7 @@ async def stats():
 
 @app.get("/api/accounts")
 async def list_accounts(include_archived: bool = False):
-    query = "SELECT * FROM accounts" + ("" if include_archived else " WHERE archived = 0") + " ORDER BY priority DESC, created_at DESC"
+    query = "SELECT * FROM accounts" + ("" if include_archived else " WHERE archived = 0") + " ORDER BY created_at DESC, rowid DESC"
     with db() as conn:
         rows = conn.execute(query).fetchall()
         return [
@@ -726,8 +735,8 @@ async def create_account(payload: AccountCreate):
         # A missing, null or blank name falls back to the doubao0N sequence.
         name = (payload.name or "").strip() or next_account_name(conn)
         conn.execute(
-            "INSERT INTO accounts(id, name, follow_doubao_name, note, profile_dir, priority, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (account_id, name, int(payload.follow_doubao_name), payload.note.strip(), stored_profile_dir, payload.priority, now_iso()),
+            "INSERT INTO accounts(id, name, follow_doubao_name, note, profile_dir, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (account_id, name, int(payload.follow_doubao_name), payload.note.strip(), stored_profile_dir, now_iso()),
         )
         row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -738,10 +747,6 @@ async def create_account(payload: AccountCreate):
 async def update_account_settings(account_id: str, payload: AccountSettings):
     get_account(account_id)
     with db() as conn:
-        conn.execute(
-            "UPDATE accounts SET priority = ? WHERE id = ?",
-            (payload.priority, account_id),
-        )
         if payload.follow_doubao_name is not None:
             conn.execute("UPDATE accounts SET follow_doubao_name=? WHERE id=?", (int(payload.follow_doubao_name), account_id))
         if payload.name is not None and payload.name.strip():
@@ -752,6 +757,33 @@ async def update_account_settings(account_id: str, payload: AccountSettings):
     with db() as conn:
         row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
     return account_row(row)
+
+
+@app.post("/api/accounts/{account_id}/read-login-methods")
+async def read_account_login_methods(account_id: str):
+    previous = get_account(account_id)["login_methods"]
+    try:
+        context = await open_account_browser(account_id, focus_existing=False)
+        page = await context.new_page()
+        try:
+            await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
+            methods = await read_login_methods(page)
+        finally:
+            with suppress(BrowserError):
+                await page.close()
+    except LoginRequired as exc:
+        raise HTTPException(409, "请先在该账号的豆包窗口登录，再点击读取。") from exc
+    except BrowserError as exc:
+        raise HTTPException(409, "未能确认豆包账号管理页显示的绑定信息。请确认该账号已登录后重试。") from exc
+
+    with db() as conn:
+        changed = conn.execute(
+            "UPDATE accounts SET login_methods=? WHERE id=? AND login_methods IS ?",
+            (json.dumps(methods), account_id, previous),
+        )
+        if not changed.rowcount:
+            raise HTTPException(409, "读取期间账号档案已更改，请刷新后重试。")
+    return account_row(get_account(account_id))
 
 
 @app.post("/api/accounts/{account_id}/open")

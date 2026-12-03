@@ -376,6 +376,33 @@
     state.accountPage=1;
     renderAccounts();
   }
+  const readingMethods = new Set();
+  function loginMethodsText(methods){
+    if (!Array.isArray(methods)) return '未记录';
+    return methods.length ? methods.join('、') : '页面未显示已绑定方式';
+  }
+  function loginBindingsCell(account){
+    const bindings=account.login_bindings;
+    if(!bindings?.length)return esc(loginMethodsText(account.login_methods));
+    return bindings.map(({method,value})=>
+      `<div class="login-binding"><strong>${esc(method)}</strong> ${esc(value ?? '内容待读取')}</div>`
+    ).join('');
+  }
+  async function readAccountMethods(id){
+    if (readingMethods.has(id)) return;
+    readingMethods.add(id);
+    renderAccounts();
+    try {
+      const account=await api(`/api/accounts/${encodeURIComponent(id)}/read-login-methods`,{method:'POST'});
+      await refreshAll();
+      toast(`${account.name} · ${loginMethodsText(account.login_methods)}`);
+    } catch(err) {
+      toast(err.message,true);
+    } finally {
+      readingMethods.delete(id);
+      renderAccounts();
+    }
+  }
   function renderAccounts(){
     const q=($('accountSearch')?.value||'').trim().toLowerCase();
     if(q!==state.accountQuery){state.accountQuery=q;state.accountPage=1}
@@ -406,7 +433,7 @@
     $('accountsTable').innerHTML=pageList.length?pageList.map(a=>`<tr>
       <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
       <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">重名</span>':''}</div><div class="cell-sub">${esc(a.note||a.id)}</div></div></div></td>
-      <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}<div class="cell-sub">优先级 ${Number(a.priority)||0}</div></td>
+      <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
       <td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td>
       <td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td>
       <td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td>
@@ -417,7 +444,7 @@
       pager.innerHTML=`<span>第 ${state.accountPage} / ${totalPages} 页 · 本页 ${pageList.length} 个</span><div><button class="btn small" onclick="changeAccountPage(-1)" ${state.accountPage<=1?'disabled':''}>← 上一页</button><button class="btn small" onclick="changeAccountPage(1)" ${state.accountPage>=totalPages?'disabled':''}>下一页 →</button></div>`;
     }
   }
-  function accountOptions(selected,emptyLabel='暂不指定'){return `<option value="">${esc(emptyLabel)}</option>`+state.accounts.map(a=>`<option value="${esc(a.id)}" ${a.id===selected?'selected':''} ${a.paused&&a.id!==selected?'disabled':''}>${esc(a.name)}${a.paused?' · 已暂停':''} · 优先级${Number(a.priority)||0}${a.browser_open?' · 窗口打开':''} · 剩${a.quota?.remaining_seconds??0}s</option>`).join('');}
+  function accountOptions(selected,emptyLabel='暂不指定'){return `<option value="">${esc(emptyLabel)}</option>`+state.accounts.map(a=>`<option value="${esc(a.id)}" ${a.id===selected?'selected':''} ${a.paused&&a.id!==selected?'disabled':''}>${esc(a.name)}${a.paused?' · 已暂停':''} · ${esc(loginMethodsText(a.login_methods))}${a.browser_open?' · 窗口打开':''} · 剩${a.quota?.remaining_seconds??0}s</option>`).join('');}
   function fillAccountSelect(){$('jobAccount').innerHTML=accountOptions('');}
   const statusHints = {queued:'等待本机开始；进入处理前才分配账号',ready:'等待人工提交',opening:'正在打开豆包页面',configuring:'正在配置参数',uploading:'正在上传素材',submitting:'正在提交',generating:'确认语已发送，等待豆包生成',confirming:'豆包要求确认，正在发送确认语',awaiting_manual_send:'页面已填好，可以执行“确认发送”',downloading:'已检测到视频，正在下载归档',needs_review:'需要人工打开任务页面检查',downloaded:'视频已下载；确认无误后点“归档”',failed:'任务已停止，可重新准备'};
   const modeNames = {text2video:'文生视频',image2video:'首帧图生',first_last_frame:'首尾帧',reference_images:'参考图'};
@@ -537,8 +564,8 @@
     highlightJobSearchMatches(table,jobSearchTerms($('jobSearch')?.value));
     state.jobRowSignatures=new Map(list.map(j=>[j.id,jobRowSignature(j)]));bindLazyJobVideos(table);paintJobSelection();return true;}
   function openJobActions(jobId){const j=state.jobs.find(x=>x.id===jobId);if(!j)return;const a=state.accounts.find(x=>x.id===j.account_id),hasPage=Boolean(j.has_task_page||j.web_page_url);const actions=[];const add=(icon,label,desc,fn,danger=false)=>actions.push({icon,label,desc,fn,danger});if(j.is_web_generation){if(j.status==='queued')add('▶','发送到豆包','只准备素材与提示词，等待人工确认发送',`prepareManualJob('${esc(j.id)}')`);if(['awaiting_manual_send','needs_review','failed'].includes(j.status))add('⇩','关联下载','复用准备页面，下载并归档已生成的视频',`linkJobResult('${esc(j.id)}')`);if(['awaiting_manual_send','needs_review','failed'].includes(j.status))add('↻','重新发送','沿用原任务重新准备页面，旧页面与旧结果作废',`prepareManualJob('${esc(j.id)}')`);if(hasPage)add('↗','打开网页','打开并激活该任务绑定的网页标签页',`openJobPage('${esc(j.id)}')`);if(hasPage)add('▣','关闭网页','仅关闭该任务绑定的网页；同账号其他任务网页不受影响',`closeJobPage('${esc(j.id)}')`);if(['awaiting_manual_send','confirming','needs_review'].includes(j.status))add('✎','发送确认语','向当前豆包会话发送预设确认语（可能再次触发生成）',`sendJobConfirm('${esc(j.id)}')`);if(j.submit_mode==='manual'&&['queued','awaiting_manual_send','needs_review','failed'].includes(j.status))add('×','判定失败','H3/外部调度会收到失败并停止等待',`markJobFailed('${esc(j.id)}')`,true);if(['needs_review','failed'].includes(j.status))add('⇧','复查归档 / 导入视频','人工核对后上传本地 MP4 归档',`openUpload('${esc(j.id)}')`);if(['needs_review','failed'].includes(j.status)&&j.submit_mode!=='manual')add('⧉','重新生成（新任务）','复制原任务并换账号重新排队',`retryJob('${esc(j.id)}')`,true);add('≡','查看日志','查看该任务的状态事件',`showWebEvents('${esc(j.id)}')`);if(j.video_path)add('▷','查看视频','在新标签页打开已归档视频',`window.open('/api/jobs/${esc(j.id)}/video','_blank')`);if(!actions.length)add('i','暂无可用操作','该任务正在执行，请等待状态更新',`toast('请等待当前步骤结束')`);}else{if(j.status==='queued')add('⚡','转为网页任务','用所选账号在豆包网页生成',`webGenerateJob('${esc(j.id)}')`);add('✎','人工准备','打开浏览器并复制提示词',`prepareJob('${esc(j.id)}')`);add('⇧','导入视频','上传本地视频并归档到该分镜',`openUpload('${esc(j.id)}')`);if(j.video_path)add('▷','查看视频','在新标签页打开已归档视频',`window.open('/api/jobs/${esc(j.id)}/video','_blank')`);}add('×','删除任务','永久删除任务记录和归档视频',`deleteJob('${esc(j.id)}')`,true);const statusSelect=j.is_web_generation?'':`<div class="action-section">修改任务状态</div><div class="field" style="margin-bottom:0"><select onchange="updateStatus('${esc(j.id)}',this.value);closeModal('jobActionsModal')">${Object.entries(statusLabels).map(([k,v])=>`<option value="${k}" ${j.status===k?'selected':''}>${v[0]}</option>`).join('')}</select></div>`;const html=`<div class="action-section">当前任务</div><div class="mini-row" style="margin-bottom:12px"><div class="avatar">${esc(jobAccountOrder(j.account_id))}</div><div class="mini-info"><strong>${esc(j.task_name||[j.project_id,j.episode_id,j.shot_id].filter(Boolean).join(' / ')||j.id)}</strong><span>${esc(statusHint(j.status))}${a?` · ${esc(a.name)}`:''}</span></div>${statusPill(j.status)}</div><div class="action-section">可用操作</div><div class="action-list">${actions.map(x=>`<button class="action-item ${x.danger?'danger':''}" onclick="closeModal('jobActionsModal');${x.fn}"><span class="action-icon">${x.icon}</span><span class="action-copy"><strong>${x.label}</strong><span>${x.desc}</span></span></button>`).join('')}</div>${statusSelect}`;$('jobActionsBody').innerHTML=html;openModal('jobActionsModal');}
-  async function createAccount(e){e.preventDefault();try{const created=await api('/api/accounts',{method:'POST',body:JSON.stringify({name:$('accountName').value.trim(),follow_doubao_name:$('accountFollowDoubaoName').checked,note:$('accountNote').value.trim(),priority:Number($('accountPriority').value)||0})});closeModal('accountModal');$('accountForm').reset();$('accountPriority').value='0';await refreshAll();switchView('accounts');toast(`账号档案“${created.name}”已创建。打开浏览器并登录后，默认自动跟随豆包用户名。`)}catch(err){toast(err.message,true)}}
-  async function createAccountDirect(button){button.disabled=true;let created;try{created=await api('/api/accounts',{method:'POST',body:JSON.stringify({name:'',follow_doubao_name:true,note:'',priority:0})});await api(`/api/accounts/${encodeURIComponent(created.id)}/open`,{method:'POST'});await refreshAll();switchView('accounts');toast(`账号档案“${created.name}”已创建并打开，登录后将自动跟随豆包用户名。`)}catch(err){if(created)await refreshAll();toast(created?`账号档案“${created.name}”已创建，但网页打开失败：${err.message}`:err.message,true)}finally{button.disabled=false}}
+  async function createAccount(e){e.preventDefault();try{const created=await api('/api/accounts',{method:'POST',body:JSON.stringify({name:$('accountName').value.trim(),follow_doubao_name:$('accountFollowDoubaoName').checked,note:$('accountNote').value.trim()})});closeModal('accountModal');$('accountForm').reset();await refreshAll();switchView('accounts');toast(`账号档案“${created.name}”已创建。打开浏览器并登录后，默认自动跟随豆包用户名。`)}catch(err){toast(err.message,true)}}
+  async function createAccountDirect(button){button.disabled=true;let created;try{created=await api('/api/accounts',{method:'POST',body:JSON.stringify({name:'',follow_doubao_name:true,note:''})});await api(`/api/accounts/${encodeURIComponent(created.id)}/open`,{method:'POST'});await refreshAll();switchView('accounts');toast(`账号档案“${created.name}”已创建并打开，登录后将自动跟随豆包用户名。`)}catch(err){if(created)await refreshAll();toast(created?`账号档案“${created.name}”已创建，但网页打开失败：${err.message}`:err.message,true)}finally{button.disabled=false}}
   async function createJob(e){e.preventDefault();try{await api('/api/jobs',{method:'POST',body:JSON.stringify({project_id:$('projectId').value.trim(),episode_id:$('episodeId').value.trim(),shot_id:$('shotId').value.trim(),account_id:$('jobAccount').value||null,prompt:$('jobPrompt').value.trim()})});closeModal('jobModal');$('jobForm').reset();await refreshAll();toast('分镜任务已创建。')}catch(err){toast(err.message,true)}}
   function syncWebMode(){const m=$('webMode').value;$('webFirstBlock').style.display=(m==='image2video'||m==='first_last_frame')?'':'none';$('webLastBlock').style.display=m==='first_last_frame'?'':'none';$('webRefsBlock').style.display=m==='reference_images'?'':'none';}
   async function postAsset(f){const fd=new FormData();fd.append('file',f);const o=await api('/api/v1/videos/assets',{method:'POST',body:fd});return o.asset_id;}
@@ -582,8 +609,29 @@
     }catch(e){toast(e.message,true)}
     finally{btn.disabled=false;btn.textContent='安全清理'}
   }
-  function openAccountSettings(id){const a=state.accounts.find(x=>x.id===id);if(!a)return;$('accountSettingsId').value=a.id;$('accountSettingsName').value=a.name;$('accountSettingsFollowDoubaoName').checked=a.follow_doubao_name!==false;syncAccountNameInput('accountSettings');$('accountSettingsPriority').value=Number(a.priority)||0;openModal('accountSettingsModal');}
-  $('accountSettingsForm').addEventListener('submit',async e=>{e.preventDefault();const id=$('accountSettingsId').value;try{await api(`/api/accounts/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify({name:$('accountSettingsName').value.trim(),follow_doubao_name:$('accountSettingsFollowDoubaoName').checked,priority:Number($('accountSettingsPriority').value)||0})});closeModal('accountSettingsModal');await refreshAll();toast('账号设置已保存。')}catch(err){toast(err.message,true)}});
+  function openAccountSettings(id){
+    const account=state.accounts.find(item=>item.id===id);
+    if(!account)return;
+    $('accountSettingsId').value=id;
+    $('accountSettingsName').value=account.name;
+    $('accountSettingsFollowDoubaoName').checked=account.follow_doubao_name!==false;
+    syncAccountNameInput('accountSettings');
+    openModal('accountSettingsModal');
+  }
+  $('accountSettingsForm').addEventListener('submit',async e=>{
+    e.preventDefault();
+    const id=$('accountSettingsId').value;
+    const payload={
+      name:$('accountSettingsName').value.trim(),
+      follow_doubao_name:$('accountSettingsFollowDoubaoName').checked,
+    };
+    try{
+      await api(`/api/accounts/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(payload)});
+      closeModal('accountSettingsModal');
+      await refreshAll();
+      toast('账号设置已保存。');
+    }catch(err){toast(err.message,true)}
+  });
   function syncAccountNameInput(prefix){$(prefix+'Name').readOnly=$(prefix+'FollowDoubaoName').checked;}
   async function prefillAccountName(){const input=$('accountName');if(!input||input.value.trim())return;try{const suggested=await api('/api/accounts/suggested-name');if(!input.value.trim())input.value=suggested.name||'';}catch{/* 名称可留空，由服务端自动命名 */}}
   async function deleteAccount(id){const account=state.accounts.find(a=>a.id===id);const name=account?account.name:id;if(!confirm(`删除账号档案“${name}”？\n\n· 浏览器登录资料将移动到 data/trash/，可稍后手动彻底删除；\n· 分镜任务与已归档视频保留，只解除账号关联。\n\n请先关闭该账号的浏览器窗口。`))return;try{const r=await api(`/api/accounts/${id}`,{method:'DELETE'});await refreshAll();toast(r.moved_to?`账号已删除，登录资料已移动到 ${r.moved_to}。`:'账号已删除。')}catch(e){toast(e.message,true)}}

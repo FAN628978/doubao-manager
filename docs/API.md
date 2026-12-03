@@ -7,7 +7,9 @@
 
 账号创建接口 `POST /api/accounts` 默认使用 `follow_doubao_name=true`。账号浏览器打开并登录后，服务每 5 秒读取豆包头像旁的用户名并保存为账号名称；未登录或读取失败时保留原名。旧账号升级后也默认启用，登录前仍使用原名称。
 
-`GET /api/accounts` 返回 `follow_doubao_name` 字段。若需手动命名，可通过 `PATCH /api/accounts/{id}` 提交 `{"priority":0,"follow_doubao_name":false,"name":"自定义名称"}`；优先级请传入账号当前值。旧客户端不传新增字段时，保留原有跟随设置。
+`GET /api/accounts` 的只读字段 `login_bindings` 按绑定方式列出豆包显示的内容，例如 `[{"method":"手机号","value":"138****1234"},{"method":"抖音","value":"示例昵称"}]`。`null` 表示未读取，`[]` 表示页面提供的方式均未显示已绑定。旧档案只有方式名称时，对应条目的 `value` 为 `null`。`login_methods` 继续返回方式名称列表。通过 `PATCH /api/accounts/{id}` 提交 `{"follow_doubao_name":false,"name":"自定义名称"}` 可手动命名。
+
+`POST /api/accounts/{id}/read-login-methods` 打开该档案的豆包设置，读取绑定信息并返回更新后的账号档案。如果页面只显示“已绑定”，会原样保存。未登录或读取不完整时保留上次结果。
 
 ---
 

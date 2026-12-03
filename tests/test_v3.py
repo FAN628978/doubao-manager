@@ -354,20 +354,20 @@ def test_api_validation_and_idempotency(tmp_path,monkeypatch):
         assert client.get('/api/v1/videos/capabilities').json()['precise_ui_controls_required']
 
 
-def test_account_priority_and_forced_model(tmp_path, monkeypatch):
-    monkeypatch.setattr(application, 'DB_PATH', tmp_path / 'priority.sqlite3')
+def test_account_login_methods_and_forced_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(application, 'DB_PATH', tmp_path / 'methods.sqlite3')
     with TestClient(application.app) as client:
         normal = client.post('/api/accounts', json={
-            'name': '普通账号', 'priority': 10,
+            'name': '普通账号', 'login_methods': ['手机号'],
         }).json()
-        higher_priority = client.post('/api/accounts', json={
-            'name': '高优先级账号', 'priority': 20,
+        newer_account = client.post('/api/accounts', json={
+            'name': '新账号', 'login_methods': ['抖音', 'Apple ID'],
         }).json()
 
-        assert 'is_member' not in higher_priority
-        assert higher_priority['priority'] == 20
+        assert 'is_member' not in newer_account
+        assert newer_account['login_bindings'] is None
         accounts = client.get('/api/accounts').json()
-        assert [item['id'] for item in accounts[:2]] == [higher_priority['id'], normal['id']]
+        assert [item['id'] for item in accounts[:2]] == [newer_account['id'], normal['id']]
         assert [item['sequence'] for item in accounts[:2]] == [1, 2]
 
         created = client.post('/api/v1/videos/generations', json={
@@ -392,11 +392,11 @@ def test_account_priority_and_forced_model(tmp_path, monkeypatch):
         assert body['web']['model'] == 'Seedance 2.0 Fast'
 
         updated = client.patch(f"/api/accounts/{normal['id']}", json={
-            'priority': 30,
+            'login_methods': ['Apple ID'],
         })
         assert updated.status_code == 200, updated.text
         assert 'is_member' not in updated.json()
-        assert updated.json()['priority'] == 30
+        assert updated.json()['login_bindings'] is None
 
 
 def test_all_accounts_follow_unified_model_settings(tmp_path, monkeypatch):
@@ -546,7 +546,7 @@ def test_copied_portable_data_rebases_account_profiles(tmp_path, monkeypatch):
             'SELECT profile_dir FROM accounts WHERE id=?', (account_id,),
         ).fetchone()[0]
         schema_version = conn.execute('PRAGMA user_version').fetchone()[0]
-    assert {'priority', 'paused'} <= columns
+    assert {'login_methods', 'paused'} <= columns
     assert schema_version == application.DATA_SCHEMA_VERSION
     assert profile_dir == str(Path('data') / 'profiles' / account_id)
     assert application.portable_path(profile_dir).joinpath('login-state').read_text(encoding='utf-8') == 'preserved'

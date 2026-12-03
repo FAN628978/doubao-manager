@@ -93,6 +93,7 @@ def test_existing_accounts_enable_name_following_on_upgrade(tmp_path, monkeypatc
             CREATE TABLE accounts (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, note TEXT DEFAULT '',
                 profile_dir TEXT NOT NULL, archived INTEGER DEFAULT 0,
+                priority INTEGER NOT NULL DEFAULT 100,
                 created_at TEXT NOT NULL, last_opened_at TEXT
             );
             INSERT INTO accounts(id,name,profile_dir,created_at)
@@ -103,6 +104,8 @@ def test_existing_accounts_enable_name_following_on_upgrade(tmp_path, monkeypatc
     row = application.get_account("legacy")
     assert row["name"] == "原账号"
     assert row["follow_doubao_name"] == 1
+    assert application.account_row(row)["login_methods"] is None
+    assert "priority" not in application.account_row(row)
 
 
 def test_background_sync_follows_open_account_and_stops_on_shutdown(client):
@@ -190,13 +193,27 @@ def test_name_following_controls_and_manual_name_in_browser():
                     await route.fulfill(content_type="application/json", body=json.dumps(server.accounts[0]))
 
                 await page.route("**/api/accounts/account_1", save_settings)
+                async def read_methods(route):
+                    assert route.request.method == "POST"
+                    server.accounts[0]["login_methods"] = ["抖音"]
+                    server.accounts[0]["login_bindings"] = [{"method": "抖音", "value": "<b>示例昵称</b>"}]
+                    await route.fulfill(json=server.accounts[0])
+
+                await page.route("**/api/accounts/account_1/read-login-methods", read_methods)
                 await page.evaluate("() => openModal('accountModal')")
                 assert await page.is_checked("#accountFollowDoubaoName")
                 assert await page.locator("#accountName").evaluate("el => el.readOnly")
                 await page.uncheck("#accountFollowDoubaoName")
                 assert not await page.locator("#accountName").evaluate("el => el.readOnly")
                 await page.evaluate("() => closeModal('accountModal')")
-                await page.evaluate("() => openAccountSettings('account_1')")
+                await page.evaluate("() => switchView('accounts')")
+                row = page.locator("#accountsTable tr").first
+                await row.get_by_role("button", name="读取", exact=True).click()
+                await row.get_by_text("抖音", exact=True).wait_for()
+                assert await row.locator(".login-binding").inner_text() == "抖音 <b>示例昵称</b>"
+                assert not await row.get_by_role("button", name="手动").count()
+                await row.get_by_role("button", name="设置", exact=True).click()
+                assert not await page.locator('input[name="login_methods"]').count()
                 assert await page.is_checked("#accountSettingsFollowDoubaoName")
                 assert await page.locator("#accountSettingsName").evaluate("el => el.readOnly")
                 await page.uncheck("#accountSettingsFollowDoubaoName")
@@ -205,7 +222,6 @@ def test_name_following_controls_and_manual_name_in_browser():
                 await page.wait_for_function("() => !document.getElementById('accountSettingsModal').classList.contains('show')")
                 assert updates == [{
                     "name": "自定义备注", "follow_doubao_name": False,
-                    "priority": 0,
                 }]
                 await page.wait_for_function(
                     "() => state.accounts[0].follow_doubao_name === false"
