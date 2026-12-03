@@ -191,6 +191,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 ))
         return accounts
 
+    app.state.video_account_is_busy = account_is_busy
+
     def has_previous_attempt_pages(account_id: str, ignore_jobid: str = "") -> bool:
         pages = [(jobid, page) for jobid, page in previous_attempt_pages.get(account_id, [])
                  if not page.is_closed()]

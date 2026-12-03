@@ -9,7 +9,7 @@
 
 `GET /api/accounts` 的只读字段 `login_bindings` 按绑定方式列出豆包显示的内容，例如 `[{"method":"手机号","value":"138****1234"},{"method":"抖音","value":"示例昵称"}]`。`null` 表示未读取，`[]` 表示页面提供的方式均未显示已绑定。旧档案只有方式名称时，对应条目的 `value` 为 `null`。`login_methods` 继续返回方式名称列表。通过 `PATCH /api/accounts/{id}` 提交 `{"follow_doubao_name":false,"name":"自定义名称"}` 可手动命名。
 
-`POST /api/accounts/{id}/read-login-methods` 在豆包设置的个人资料中读取豆包号，再读取账号管理中的绑定信息。账号档案的只读字段 `doubao_id` 保存页面显示的豆包号，初始为 `null`。读取响应中的 `doubao_id_read` 表示本次是否读到豆包号。页面缺少豆包号时保留已有号码并继续更新绑定信息。如果页面只显示“已绑定”，会原样保存。未登录或读取不完整时保留上次结果。
+`POST /api/accounts/{id}/read-login-methods` 在豆包设置的个人资料中读取豆包号，再读取账号管理中的绑定信息。账号档案的只读字段 `doubao_id` 保存页面显示的豆包号，初始为 `null`。读取响应中的 `doubao_id_read` 表示本次是否读到豆包号。两项信息保存成功后，服务自动关闭该账号的空闲浏览器窗口；返回的 `browser_open` 表示操作完成后的窗口状态。页面缺少豆包号时保留已有号码并继续更新绑定信息。如果页面只显示“已绑定”，会原样保存。未登录或读取不完整时保留上次结果。
 
 ---
 

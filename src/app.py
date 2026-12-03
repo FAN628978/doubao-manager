@@ -62,6 +62,7 @@ for directory in (DATA_DIR, PROFILES_DIR, DOWNLOADS_DIR, TRASH_DIR, TASKBAR_ICON
 playwright_runtime: Optional[Playwright] = None
 open_contexts: dict[str, BrowserContext] = {}
 context_locks: dict[str, asyncio.Lock] = {}
+accounts_being_read: set[str] = set()
 logger = logging.getLogger(__name__)
 
 
@@ -570,7 +571,10 @@ async def open_account_browser(account_id: str, *, focus_existing: bool = True) 
 
         open_contexts[account_id] = context
         # A user closing the window must not leave a dead context cached for the account.
-        context.on("close", lambda *_: open_contexts.pop(account_id, None))
+        def on_context_close(*_):
+            if open_contexts.get(account_id) is context:
+                open_contexts.pop(account_id, None)
+        context.on("close", on_context_close)
         try:
             page = context.pages[0] if context.pages else await context.new_page()
             await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
@@ -620,16 +624,23 @@ async def sync_account_names() -> None:
         await asyncio.sleep(5)
 
 
-async def close_account_browser_context(account_id: str) -> None:
+async def close_account_browser_context(account_id: str, *, read_context: BrowserContext | None = None) -> None:
     """Close and evict one account's persistent Chrome context."""
     lock = context_locks.setdefault(account_id, asyncio.Lock())
     async with lock:
-        context = open_contexts.pop(account_id, None)
-        if context:
-            try:
-                await context.close()
-            except Exception:
-                pass
+        context = open_contexts.get(account_id)
+        if context is None:
+            return
+        if read_context is not None and (context is not read_context or app.state.video_account_is_busy(account_id)):
+            return
+        try:
+            await context.close()
+        except Exception:
+            if read_context is not None:
+                logger.warning("读取完成但未能关闭账号窗口 %s", account_id, exc_info=True)
+                return
+        if open_contexts.get(account_id) is context:
+            open_contexts.pop(account_id)
 
 
 def existing_account_browser_context(account_id: str) -> BrowserContext | None:
@@ -765,6 +776,16 @@ async def update_account_settings(account_id: str, payload: AccountSettings):
 
 @app.post("/api/accounts/{account_id}/read-login-methods")
 async def read_account_login_methods(account_id: str):
+    if account_id in accounts_being_read:
+        raise HTTPException(409, "该账号正在读取，请稍后再试。")
+    accounts_being_read.add(account_id)
+    try:
+        return await read_and_save_account_details(account_id)
+    finally:
+        accounts_being_read.discard(account_id)
+
+
+async def read_and_save_account_details(account_id: str):
     previous = get_account(account_id)
     try:
         context = await open_account_browser(account_id, focus_existing=False)
@@ -788,6 +809,8 @@ async def read_account_login_methods(account_id: str):
         )
         if not changed.rowcount:
             raise HTTPException(409, "读取期间账号档案已更改，请刷新后重试。")
+    if doubao_id is not None:
+        await close_account_browser_context(account_id, read_context=context)
     return {**account_row(get_account(account_id)), "doubao_id_read": doubao_id is not None}
 
 

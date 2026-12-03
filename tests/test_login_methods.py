@@ -14,6 +14,7 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(application, "BASE_DIR", tmp_path)
     monkeypatch.setattr(application, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(application, "DB_PATH", tmp_path / "accounts.sqlite3")
+    monkeypatch.setattr(application, "open_contexts", {})
     application.init_db()
     client = TestClient(application.app)
     account = client.post("/api/accounts", json={}).json()
@@ -34,13 +35,19 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
     async def run():
         async with async_playwright() as pw:
             browser = await launch_chromium(pw)
-            context = await browser.new_context()
-            original = await context.new_page()
             state = "complete"
+            original = None
 
             async def open_profile(account_id, *, focus_existing):
+                nonlocal original
                 assert account_id == account["id"]
                 assert not focus_existing
+                if account_id in application.open_contexts:
+                    return application.open_contexts[account_id]
+                context = await browser.new_context()
+                original = await context.new_page()
+                await context.route("**/*", serve)
+                application.open_contexts[account_id] = context
                 return context
 
             async def serve(route):
@@ -92,12 +99,12 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                 await route.fulfill(content_type="text/html; charset=utf-8", body=body)
 
             monkeypatch.setattr(application, "open_account_browser", open_profile)
-            await context.route("**/*", serve)
             try:
                 result = await application.read_account_login_methods(account["id"])
                 assert result["login_bindings"] == expected
                 assert result["doubao_id"] == "user_Example01"
                 assert result["doubao_id_read"] is True
+                assert result["browser_open"] is False and original.is_closed()
                 assert result["login_methods"] == [item["method"] for item in expected]
                 for state in ("visitor", "loading"):
                     with pytest.raises(HTTPException) as caught:
@@ -105,9 +112,11 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                     assert caught.value.status_code == 409
                     assert json.loads(application.get_account(account["id"])["login_methods"]) == expected
                     assert application.get_account(account["id"])["doubao_id"] == "user_Example01"
+                    assert application.open_contexts[account["id"]].pages == [original]
                 state = "no_id"
                 result = await application.read_account_login_methods(account["id"])
                 assert result["doubao_id_read"] is False
+                assert result["browser_open"] is True and not original.is_closed()
                 assert result["doubao_id"] == "user_Example01"
                 assert result["login_bindings"] == expected
                 saved = client.patch(url, json={"login_methods": [], "login_bindings": []}).json()
@@ -122,7 +131,15 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                 ]
                 state = "none"
                 assert (await application.read_account_login_methods(account["id"]))["login_bindings"] == []
-                assert context.pages == [original]
+                assert original.is_closed()
+                with application.db() as conn:
+                    conn.execute(
+                        "INSERT INTO jobs(id,prompt,account_id,status,created_at,updated_at) "
+                        "VALUES('manual','测试',?,'awaiting_manual_send','','')", (account["id"],)
+                    )
+                result = await application.read_account_login_methods(account["id"])
+                assert result["doubao_id_read"] is True and result["browser_open"] is True
+                assert application.open_contexts[account["id"]].pages == [original]
                 legacy = application.account_row(application.get_account(other["id"]))
                 assert legacy["login_bindings"] == [{"method": "抖音", "value": None}]
             finally:
