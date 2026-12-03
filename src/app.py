@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from playwright.async_api import async_playwright, BrowserContext, Error as BrowserError, Playwright
 
 from doubao_manager.account_names import read_doubao_account_name
-from doubao_manager.login_methods import LoginRequired, read_login_methods
+from doubao_manager.login_methods import LoginRequired, read_account_details
 from doubao_manager.chrome_runtime import (
     extension_launch_args,
     resolve_project_chrome,
@@ -121,6 +121,7 @@ def init_db() -> None:
                 note TEXT NOT NULL DEFAULT '',
                 profile_dir TEXT NOT NULL,
                 login_methods TEXT,
+                doubao_id TEXT,
                 paused INTEGER NOT NULL DEFAULT 0,
                 archived INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -157,6 +158,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE accounts ADD COLUMN follow_doubao_name INTEGER NOT NULL DEFAULT 1")
         if "login_methods" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN login_methods TEXT")
+        if "doubao_id" not in account_columns:
+            conn.execute("ALTER TABLE accounts ADD COLUMN doubao_id TEXT")
         if "paused" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
         # Persist only paths relative to the executable. This makes a copied data folder
@@ -311,6 +314,7 @@ def account_row(row: sqlite3.Row) -> dict:
         "note": row["note"],
         "login_methods": [item["method"] for item in bindings] if bindings is not None else None,
         "login_bindings": bindings,
+        "doubao_id": row["doubao_id"],
         "paused": bool(row["paused"]),
         "archived": bool(row["archived"]),
         "profile_dir": row["profile_dir"],
@@ -761,13 +765,13 @@ async def update_account_settings(account_id: str, payload: AccountSettings):
 
 @app.post("/api/accounts/{account_id}/read-login-methods")
 async def read_account_login_methods(account_id: str):
-    previous = get_account(account_id)["login_methods"]
+    previous = get_account(account_id)
     try:
         context = await open_account_browser(account_id, focus_existing=False)
         page = await context.new_page()
         try:
             await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
-            methods = await read_login_methods(page)
+            doubao_id, methods = await read_account_details(page)
         finally:
             with suppress(BrowserError):
                 await page.close()
@@ -778,12 +782,13 @@ async def read_account_login_methods(account_id: str):
 
     with db() as conn:
         changed = conn.execute(
-            "UPDATE accounts SET login_methods=? WHERE id=? AND login_methods IS ?",
-            (json.dumps(methods), account_id, previous),
+            "UPDATE accounts SET login_methods=?, doubao_id=COALESCE(?, doubao_id) "
+            "WHERE id=? AND login_methods IS ? AND doubao_id IS ?",
+            (json.dumps(methods), doubao_id, account_id, previous["login_methods"], previous["doubao_id"]),
         )
         if not changed.rowcount:
             raise HTTPException(409, "读取期间账号档案已更改，请刷新后重试。")
-    return account_row(get_account(account_id))
+    return {**account_row(get_account(account_id)), "doubao_id_read": doubao_id is not None}
 
 
 @app.post("/api/accounts/{account_id}/open")

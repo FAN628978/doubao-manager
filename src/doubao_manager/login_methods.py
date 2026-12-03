@@ -1,9 +1,10 @@
-"""Read the three binding rows from Doubao's account settings."""
+"""Read the public Doubao ID and login bindings shown in account settings."""
 from __future__ import annotations
 
 import asyncio
+import re
 
-from playwright.async_api import Error as BrowserError, Page
+from playwright.async_api import Error as BrowserError, Page, TimeoutError as BrowserTimeout
 
 
 LOGIN_METHODS = ("手机号", "抖音", "Apple ID")
@@ -37,7 +38,7 @@ READ_ROWS = r"""labels => {
 }"""
 
 
-async def read_login_methods(page: Page) -> list[dict[str, str]]:
+async def read_account_details(page: Page) -> tuple[str | None, list[dict[str, str]]]:
     page.set_default_timeout(12000)
     settings = page.locator('[data-testid="sidebar_footer_setting_entry"]:visible, '
                             '[data-testid="chat_header_setting_button"]:visible')
@@ -54,7 +55,20 @@ async def read_login_methods(page: Page) -> list[dict[str, str]]:
     if not await settings.count():
         await avatar.click()
     await settings.first.click()
-    await page.get_by_test_id("settings-category-account").click()
+    account_tab = page.get_by_test_id("settings-category-account")
+    await account_tab.wait_for()
+    profile = page.get_by_test_id("settings-category-user-profile")
+    id_label = re.compile(r"^\s*豆包号\s*[：:]\s*(\S+)\s*$")
+    doubao_id = None
+    try:
+        field = profile.locator("small:visible").filter(has_text=id_label)
+        match = id_label.fullmatch(await field.inner_text(timeout=3000))
+        if match:
+            doubao_id = match[1]
+    except BrowserTimeout:
+        # Some profiles have no public ID in settings. Still refresh their bindings.
+        pass
+    await account_tab.click()
     iframe = await page.locator('iframe[src*="/flow-account/setting-"]:visible').element_handle()
     account_frame = await iframe.content_frame() if iframe else None
     if account_frame is None:
@@ -71,6 +85,6 @@ async def read_login_methods(page: Page) -> list[dict[str, str]]:
             await asyncio.sleep(0.8)
 
     try:
-        return await asyncio.wait_for(read_settled_rows(), timeout=12)
+        return doubao_id, await asyncio.wait_for(read_settled_rows(), timeout=12)
     except asyncio.TimeoutError as exc:
         raise BrowserError("账号管理页未显示可确认的绑定信息") from exc

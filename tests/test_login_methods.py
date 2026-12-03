@@ -19,6 +19,7 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
     account = client.post("/api/accounts", json={}).json()
     other = client.post("/api/accounts", json={"login_methods": ["抖音"]}).json()
     assert account["login_bindings"] is None
+    assert account["doubao_id"] is None
     assert other["login_bindings"] is None
     # A previous version stored the methods without their displayed values.
     with application.db() as conn:
@@ -75,10 +76,16 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                     body = """<button data-testid="chat_header_avatar_button"
                         onclick="this.nextElementSibling.hidden=false">头像</button>
                         <button hidden data-testid="chat_header_setting_button"
-                        onclick="this.nextElementSibling.hidden=false">设置</button>
+                        onclick="this.nextElementSibling.hidden=false;document.querySelector('aside').hidden=false">设置</button>
                         <button hidden data-testid="settings-category-account"
                         onclick="document.querySelector('iframe').src='/flow-account/setting-flow-web'">账号管理</button>
-                        <iframe></iframe>"""
+                        <aside hidden data-testid="settings-category-user-profile">
+                          <span>账号昵称</span><small>豆包号：user_Example01</small>
+                        </aside><iframe></iframe>"""
+                    if state == "loading":
+                        body = body.replace("user_Example01", "user_Other")
+                    if state == "no_id":
+                        body = body.replace("豆包号：user_Example01", "团队账号")
                     if state == "none":
                         body = body.replace('hidden data-testid="chat_header_setting_button"',
                                             'data-testid="sidebar_footer_setting_entry"')
@@ -89,12 +96,20 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
             try:
                 result = await application.read_account_login_methods(account["id"])
                 assert result["login_bindings"] == expected
+                assert result["doubao_id"] == "user_Example01"
+                assert result["doubao_id_read"] is True
                 assert result["login_methods"] == [item["method"] for item in expected]
                 for state in ("visitor", "loading"):
                     with pytest.raises(HTTPException) as caught:
                         await application.read_account_login_methods(account["id"])
                     assert caught.value.status_code == 409
                     assert json.loads(application.get_account(account["id"])["login_methods"]) == expected
+                    assert application.get_account(account["id"])["doubao_id"] == "user_Example01"
+                state = "no_id"
+                result = await application.read_account_login_methods(account["id"])
+                assert result["doubao_id_read"] is False
+                assert result["doubao_id"] == "user_Example01"
+                assert result["login_bindings"] == expected
                 saved = client.patch(url, json={"login_methods": [], "login_bindings": []}).json()
                 assert saved["login_bindings"] == expected
                 state = "missing"

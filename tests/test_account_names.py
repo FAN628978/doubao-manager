@@ -105,6 +105,7 @@ def test_existing_accounts_enable_name_following_on_upgrade(tmp_path, monkeypatc
     assert row["name"] == "原账号"
     assert row["follow_doubao_name"] == 1
     assert application.account_row(row)["login_methods"] is None
+    assert row["doubao_id"] is None
     assert "priority" not in application.account_row(row)
 
 
@@ -196,8 +197,9 @@ def test_name_following_controls_and_manual_name_in_browser():
                 async def read_methods(route):
                     assert route.request.method == "POST"
                     server.accounts[0]["login_methods"] = ["抖音"]
+                    server.accounts[0]["doubao_id"] = "user_Sample"
                     server.accounts[0]["login_bindings"] = [{"method": "抖音", "value": "<b>示例昵称</b>"}]
-                    await route.fulfill(json=server.accounts[0])
+                    await route.fulfill(json={**server.accounts[0], "doubao_id_read": True})
 
                 await page.route("**/api/accounts/account_1/read-login-methods", read_methods)
                 await page.evaluate("() => openModal('accountModal')")
@@ -210,6 +212,8 @@ def test_name_following_controls_and_manual_name_in_browser():
                 row = page.locator("#accountsTable tr").first
                 await row.get_by_role("button", name="读取", exact=True).click()
                 await row.get_by_text("抖音", exact=True).wait_for()
+                assert await row.get_by_text("豆包号 user_Sample", exact=True).is_visible()
+                assert "account_1" not in await row.inner_text()
                 assert await row.locator(".login-binding").inner_text() == "抖音 <b>示例昵称</b>"
                 assert not await row.get_by_role("button", name="手动").count()
                 await row.get_by_role("button", name="设置", exact=True).click()

@@ -395,7 +395,8 @@
     try {
       const account=await api(`/api/accounts/${encodeURIComponent(id)}/read-login-methods`,{method:'POST'});
       await refreshAll();
-      toast(`${account.name} · ${loginMethodsText(account.login_methods)}`);
+      const idText=account.doubao_id_read ? `豆包号 ${account.doubao_id}` : '本次未读到豆包号';
+      toast(`${account.name} · ${idText} · ${loginMethodsText(account.login_methods)}`);
     } catch(err) {
       toast(err.message,true);
     } finally {
@@ -420,7 +421,7 @@
     duplicateFilter.classList.toggle('primary',state.showDuplicateAccounts);
 
     const list=state.accounts.filter(a=>
-      (!state.showDuplicateAccounts||duplicateIds.has(a.id))&&`${a.name} ${a.note} ${a.id}`.toLowerCase().includes(q)
+      (!state.showDuplicateAccounts||duplicateIds.has(a.id))&&`${a.name} ${a.note} ${a.doubao_id||''} ${a.id}`.toLowerCase().includes(q)
     );
     const pageSize=state.accountPageSize,totalPages=Math.max(1,Math.ceil(list.length/pageSize));
     state.accountPage=Math.min(Math.max(1,state.accountPage),totalPages);
@@ -432,7 +433,7 @@
       :'没有匹配的账号档案。点击“添加账号档案”创建。';
     $('accountsTable').innerHTML=pageList.length?pageList.map(a=>`<tr>
       <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
-      <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">重名</span>':''}</div><div class="cell-sub">${esc(a.note||a.id)}</div></div></div></td>
+      <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">重名</span>':''}</div><div class="cell-sub">豆包号 ${esc(a.doubao_id||'待读取')}</div>${a.note?`<div class="cell-sub">${esc(a.note)}</div>`:''}</div></div></td>
       <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
       <td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td>
       <td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td>
