@@ -15,17 +15,21 @@ class LoginRequired(Exception):
 
 
 async def configure_creation_output(page: Page) -> None:
+    def visible_setting(test_id: str):
+        # Doubao keeps previous settings panels mounted, including duplicate IDs.
+        return page.locator(f'[data-testid="{test_id}"]:visible')
+
     async def open_output_settings():
-        await page.get_by_test_id("settings-category-general").click()
-        await page.get_by_text("内容生成与产物设置", exact=True).click()
+        await visible_setting("settings-category-general").click()
+        await visible_setting("setup_creation_output").click()
 
     await open_output_settings()
-    await page.get_by_test_id("setup_watermark_control").click()
-    media = page.get_by_test_id("watermark-image-video-setting")
+    await visible_setting("setup_watermark_control").click()
+    media = visible_setting("watermark-image-video-setting")
     await media.get_by_text(re.compile(r"^(有水印|无水印)$")).wait_for()
     if await media.get_by_text("有水印", exact=True).is_visible():
         await media.click()
-        popover = page.get_by_test_id("watermark-image-video-popover")
+        popover = visible_setting("watermark-image-video-popover")
         await popover.locator('button[aria-checked="false"]:enabled').click()
         # The row updates optimistically. Wait for the save to finish as well.
         await popover.locator('button[aria-checked="true"]:enabled').wait_for()
@@ -33,11 +37,11 @@ async def configure_creation_output(page: Page) -> None:
         await media.click()
 
     await open_output_settings()
-    compliance = page.get_by_test_id("setup_material_compliance")
+    compliance = visible_setting("setup_material_compliance")
     await compliance.get_by_text(re.compile(r"^(去确认|已确认)$")).wait_for()
     if await compliance.get_by_text("去确认", exact=True).is_visible():
         await compliance.click()
-        row = page.get_by_test_id("material-compliance-confirm-switch")
+        row = visible_setting("material-compliance-confirm-switch")
         await row.locator('button[aria-checked="false"]:enabled').click()
         await row.locator('button[aria-checked="true"]:enabled').wait_for()
         await open_output_settings()

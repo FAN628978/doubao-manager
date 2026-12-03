@@ -93,7 +93,14 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                         </aside><iframe></iframe>"""
                     body += """
                         <button data-testid="settings-category-general" onclick="show('general')">通用</button>
-                        <section id="general" hidden><button onclick="show('outputs')">内容生成与产物设置</button></section>
+                        <div hidden>
+                          <button data-testid="setup_creation_output">内容生成与产物设置</button>
+                          <button data-testid="setup_watermark_control">AI 生成水印管理</button>
+                          <button data-testid="watermark-image-video-setting"><span>无水印</span></button>
+                          <button data-testid="setup_material_compliance"><span>已确认</span></button>
+                        </div>
+                        <section id="general" hidden><button data-testid="setup_creation_output"
+                          onclick="show('outputs')">内容生成与产物设置</button></section>
                         <section id="outputs" hidden>
                           <button data-testid="setup_watermark_control" onclick="show('watermark')">AI 生成水印管理</button>
                           <button data-testid="setup_material_compliance" onclick="show('material')">素材合规承诺
