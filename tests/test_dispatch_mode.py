@@ -17,6 +17,9 @@ import app as application
 import web_api
 
 
+CLICK = {"X-Operator-Action": "true"}
+
+
 def _seed(tmp_path):
     with application.db() as conn:
         conn.execute(
@@ -386,7 +389,7 @@ def test_dispatch_next_starts_oldest_other_pending_job(bridge):
         }).json()
 
         response = client.post(
-            f"/api/v1/videos/generations/{current['id']}/dispatch-next"
+            f"/api/v1/videos/generations/{current['id']}/dispatch-next", headers=CLICK
         )
         assert response.status_code == 200, response.text
         assert response.json()["job_id"] == next_job["id"]
@@ -401,6 +404,40 @@ def test_dispatch_next_starts_oldest_other_pending_job(bridge):
         assert started["web"]["submit_mode"] == "auto"
         assert bridge["started"] == ["auto"]
         assert untouched["web"]["submit_mode"] == "manual"
+
+
+@pytest.mark.parametrize("clicked", [False, True], ids=["program", "click"])
+@pytest.mark.parametrize("action", ["dispatch", "prepare-manual", "dispatch-next",
+                                    "restart-auto", "restart-auto?keep_account=true"])
+def test_processing_exemption_depends_on_action_source(bridge, tmp_path, action, clicked):
+    with application.db() as conn:
+        conn.execute(
+            "INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
+            ("account_2", "账号二", "", str(tmp_path / "p2"), "2026-01-02"),
+        )
+    with bridge["session"]() as client:
+        _set_mode(client, "auto")
+        base = "/api/v1/videos/generations"
+        client.put("/api/settings/processing-limit", json={"processing_limit": 1}).raise_for_status()
+        blocker = client.post(base, json={
+            "account_id": "account_1", "prompt": "占用名额", "auto_start": True,
+        }).json()["id"]
+        assert _wait_status(client, blocker, set(web_api.ACTIVE))["status"] in web_api.ACTIVE
+        job = client.post(base, json={
+            "prompt": "测试操作来源", "account_id": None if action == "restart-auto" else "account_2",
+        }).json()["id"]
+        target = blocker if action == "dispatch-next" else job
+        client.post(f"{base}/{target}/{action}", headers=CLICK if clicked else {}).raise_for_status()
+        if not clicked:
+            waiting = client.get(f"{base}/{job}").json()
+            assert waiting["status"] == "queued" and waiting["web"]["dispatched_at"]
+            assert bridge["execution_accounts"] == ["account_1"]
+            client.post(f"{base}/{blocker}/cancel?confirm_cancel=true").raise_for_status()
+        state = _wait_status(client, job, set(web_api.ACTIVE))
+        assert state["status"] in web_api.ACTIVE
+        assert bool(state["web"]["bypass_processing_limit"]) == clicked
+        assert bridge["started"] == ["auto", "manual" if action == "prepare-manual" else "auto"]
+        assert client.get("/api/v1/videos/queue/status").json()["processing"] == (2 if clicked else 1)
 
 
 @pytest.mark.parametrize("mode", ["manual", "auto"])
@@ -428,7 +465,7 @@ def test_dispatch_next_bypasses_full_limit_and_ordinary_waiters(bridge, tmp_path
         next_job = client.post("/api/v1/videos/generations", json={
             "prompt": "手动下一个自动分配账号",
         }).json()
-        response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next")
+        response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next", headers=CLICK)
         assert response.status_code == 200, response.text
         assert response.json()["job_id"] == ordinary["id"]
         state = _wait_status(client, ordinary["id"], set(web_api.ACTIVE))
@@ -442,6 +479,31 @@ def test_dispatch_next_bypasses_full_limit_and_ordinary_waiters(bridge, tmp_path
         queue = client.get("/api/v1/videos/queue/status").json()
         assert queue["processing"] == 2
         assert queue["processing_limit"] == 1
+
+
+@pytest.mark.parametrize("action", ["recall", "send-confirmation?confirm_send=true"])
+def test_program_cannot_resume_manual_handoff_at_full_capacity(bridge, tmp_path, action):
+    with application.db() as conn:
+        conn.execute(
+            "INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
+            ("account_2", "账号二", "", str(tmp_path / "p2"), "2026-01-02"),
+        )
+    with bridge["session"]() as client:
+        base = "/api/v1/videos/generations"
+        client.put("/api/settings/processing-limit", json={"processing_limit": 1}).raise_for_status()
+        blocker = client.post(base, json={
+            "account_id": "account_1", "prompt": "占用名额", "auto_start": True,
+        }).json()["id"]
+        assert _wait_status(client, blocker, set(web_api.ACTIVE))["status"] in web_api.ACTIVE
+        job = client.post(base, json={"account_id": "account_2", "prompt": "前次人工放行"}).json()["id"]
+        with application.db() as conn:
+            conn.execute("UPDATE jobs SET status='needs_review' WHERE id=?", (job,))
+            conn.execute("UPDATE video_web_jobs SET bypass_processing_limit=1,web_page_url=? WHERE job_id=?",
+                         ("https://www.doubao.com/chat/original", job))
+        response = client.post(f"{base}/{job}/{action}")
+        assert response.status_code == 409 and "全局并发已满" in response.json()["detail"]
+        assert client.get(f"{base}/{job}").json()["status"] == "needs_review"
+        assert client.get("/api/v1/videos/queue/status").json()["processing"] == 1
 
 
 def test_next_button_promotes_auto_dispatched_workers_at_full_limit(bridge, tmp_path):
@@ -479,7 +541,7 @@ def test_next_button_promotes_auto_dispatched_workers_at_full_limit(bridge, tmp_
             control = next(c for c in resolved["manual_controls"] if c["key"] == "next_task")
             assert control["enabled"] is True
             assert resolved["next_task_job_id"] == waiting["id"]
-            response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next")
+            response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next", headers=CLICK)
             assert response.status_code == 200, response.text
             assert response.json()["job_id"] == waiting["id"]
             state = _wait_status(client, waiting["id"], set(web_api.ACTIVE))
@@ -510,10 +572,10 @@ def test_manual_dispatch_waits_for_same_account_then_bypasses_limit(bridge, tmp_
 
         def dispatch(job):
             if action == "dispatch-next":
-                response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next")
+                response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next", headers=CLICK)
                 assert response.json()["job_id"] == job["id"]
             else:
-                response = client.post(f"/api/v1/videos/generations/{job['id']}/restart-auto?keep_account=true")
+                response = client.post(f"/api/v1/videos/generations/{job['id']}/restart-auto?keep_account=true", headers=CLICK)
                 assert response.json()["id"] == job["id"]
             assert response.status_code == 200, response.text
 
@@ -537,7 +599,7 @@ def test_manual_dispatch_waits_for_same_account_then_bypasses_limit(bridge, tmp_
 
 
 @pytest.mark.parametrize("resume", [False, True], ids=["redispatch", "resume"])
-def test_dispatch_next_keeps_bypass_after_allocation_deferral(bridge, tmp_path, resume):
+def test_automatic_redispatch_waits_after_manual_allocation_deferral(bridge, tmp_path, resume):
     with application.db() as conn:
         conn.execute(
             "INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
@@ -554,7 +616,7 @@ def test_dispatch_next_keeps_bypass_after_allocation_deferral(bridge, tmp_path, 
         next_job = client.post("/api/v1/videos/generations", json={"prompt": "稍后自动重派"}).json()
         with application.db() as conn:
             conn.execute("UPDATE accounts SET paused=1")
-        response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next")
+        response = client.post(f"/api/v1/videos/generations/{current['id']}/dispatch-next", headers=CLICK)
         assert response.status_code == 200, response.text
         deadline = time.time() + 5
         while time.time() < deadline:
@@ -568,11 +630,18 @@ def test_dispatch_next_keeps_bypass_after_allocation_deferral(bridge, tmp_path, 
         with application.db() as conn:
             conn.execute("UPDATE accounts SET paused=0")
             conn.execute("UPDATE video_web_jobs SET next_retry_at='' WHERE job_id=?", (next_job["id"],))
+            # Older versions persisted the operator exemption across worker restarts.
+            conn.execute("UPDATE video_web_jobs SET bypass_processing_limit=1 WHERE job_id=?", (next_job["id"],))
 
         async def redispatch():
             return client.app.state.video_redispatch()
 
         assert (_resume_in_loop(client) if resume else client.portal.call(redispatch)) == 1
+        waiting = client.get(f"/api/v1/videos/generations/{next_job['id']}").json()
+        assert waiting["status"] == "queued"
+        assert not waiting["web"]["bypass_processing_limit"]
+        assert bridge["started"] == ["manual"]
+        client.put("/api/settings/processing-limit", json={"processing_limit": 2}).raise_for_status()
         state = _wait_status(client, next_job["id"], set(web_api.ACTIVE))
         assert state["status"] in web_api.ACTIVE
         assert state["account_id"] == "account_2"
@@ -695,15 +764,21 @@ def test_scheduled_dispatch_setting_defaults_and_persists(bridge):
     ).status_code == 422
 
 
-def test_scheduled_dispatch_releases_pending_jobs_once_per_local_day(bridge):
+def test_scheduled_dispatch_releases_pending_jobs_once_per_local_day(bridge, tmp_path):
+    with application.db() as conn:
+        conn.execute(
+            "INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
+            ("account_2", "账号二", "", str(tmp_path / "p2"), "2026-01-02"),
+        )
     with bridge["session"]() as client:
         _set_mode(client, "auto")
         _set_auto_dispatch(client, False)
+        client.put("/api/settings/processing-limit", json={"processing_limit": 1})
         first = client.post("/api/v1/videos/generations", json={
-            "prompt": "凌晨批量任务一", "duration": 4,
+            "prompt": "凌晨批量任务一", "duration": 4, "account_id": "account_1",
         }).json()
         second = client.post("/api/v1/videos/generations", json={
-            "prompt": "凌晨批量任务二", "duration": 4,
+            "prompt": "凌晨批量任务二", "duration": 4, "account_id": "account_2",
         }).json()
         setting = client.put(
             "/api/settings/scheduled-dispatch",
@@ -729,11 +804,16 @@ def test_scheduled_dispatch_releases_pending_jobs_once_per_local_day(bridge):
                 hour=2
             )
         ) == 2
-        for job_id in (first["id"], second["id"]):
-            state = client.get(
-                f"/api/v1/videos/generations/{job_id}"
-            ).json()
-            assert state["web"]["dispatched_at"]
+        jobs = [client.get(f"/api/v1/videos/generations/{job['id']}").json()
+                for job in (first, second)]
+        assert all(job["web"]["dispatched_at"] for job in jobs)
+        running, = [job for job in jobs if job["status"] in web_api.ACTIVE]
+        waiting, = [job for job in jobs if job["status"] == "queued"]
+        assert bridge["execution_accounts"] == [running["account_id"]]
+        assert client.post(
+            f"/api/v1/videos/generations/{running['id']}/cancel?confirm_cancel=true"
+        ).status_code == 200
+        assert _wait_status(client, waiting["id"], set(web_api.ACTIVE))["status"] in web_api.ACTIVE
 
         late = client.post("/api/v1/videos/generations", json={
             "prompt": "当天触发后新来的任务", "duration": 4,
@@ -1030,7 +1110,7 @@ def test_bulk_prepare_uses_dispatch_and_only_for_pending():
     """批量“进入调度”只对待处理任务生效，并调用 dispatch 接口。"""
     source = (Path(__file__).resolve().parents[1] / "src" / "static" / "app.js").read_text(encoding="utf-8")
     assert "if(action==='prepare')return web&&['queued','ready'].includes(job.status)&&!job.dispatched_at;" in source
-    assert "else if(action==='prepare')await api(`/api/v1/videos/generations/${id}/dispatch`" in source
+    assert "else if(action==='prepare')await operatorApi(`/api/v1/videos/generations/${id}/dispatch`" in source
 
 
 def test_successful_dispatch_moves_job_out_of_pending(bridge):

@@ -126,6 +126,8 @@ class Handler(BaseHTTPRequestHandler):
             LIMIT["processing_limit"] = 6
             body = json.dumps(LIMIT).encode()
         else:
+            if self.path.endswith(("/dispatch-next", "/restart-auto")):
+                assert self.headers.get("X-Operator-Action") == "true"
             POSTS.append(self.path)
             body = b'{"ok":true}'
         self.send_response(200)

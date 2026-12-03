@@ -3,23 +3,22 @@ import {localApi, updateSettings} from "./api.js";
 const isZoomPercent = value => Number.isInteger(value) && value >= 25 && value <= 500;
 
 const taskActions = {
-  dispatch: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/dispatch`, {method: "POST"}),
-  prepare: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/prepare-manual`, {method: "POST"}),
-  send: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/send?confirm_send=true`, {method: "POST"}),
-  confirm: (jobId, message) => {
+  dispatch: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/dispatch`),
+  prepare: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/prepare-manual`),
+  send: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/send?confirm_send=true`),
+  confirm: (post, jobId, message) => {
     if (!message.presetId) throw new Error("请选择确认语预设");
-    return localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/send-confirmation?confirm_send=true`, {
-      method: "POST", body: JSON.stringify({preset_id: message.presetId})
-    });
+    return post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/send-confirmation?confirm_send=true`,
+      JSON.stringify({preset_id: message.presetId}));
   },
-  download: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/recall?force_redownload=true`, {method: "POST"}),
-  push: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/push-result`, {method: "POST"}),
-  takeover: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/takeover`, {method: "POST"}),
-  resume_takeover: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/resume-takeover`, {method: "POST"}),
-  exhaust_quota: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/exhaust-account-quota`, {method: "POST"}),
-  restart_auto: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto`, {method: "POST"}),
-  restart_same_account: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto?keep_account=true`, {method: "POST"}),
-  next_task: jobId => localApi(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/dispatch-next`, {method: "POST"})
+  download: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/recall?force_redownload=true`),
+  push: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/push-result`),
+  takeover: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/takeover`),
+  resume_takeover: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/resume-takeover`),
+  exhaust_quota: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/exhaust-account-quota`),
+  restart_auto: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto`),
+  restart_same_account: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto?keep_account=true`),
+  next_task: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/dispatch-next`)
 };
 
 const handlers = {
@@ -67,7 +66,11 @@ const handlers = {
     const jobId = String(message.jobId || "").trim();
     if (!action) throw new Error(`当前扩展版本不支持任务操作：${message.action || "空"}，请重新加载扩展`);
     if (!jobId) throw new Error("任务 ID 缺失，请刷新任务页面后重试");
-    return action(jobId, message);
+    const post = (path, body) => localApi(path, {
+      method: "POST", body,
+      headers: message.operatorAction === true ? {"X-Operator-Action": "true"} : {}
+    });
+    return action(post, jobId, message);
   }
 };
 

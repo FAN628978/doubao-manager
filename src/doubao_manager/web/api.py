@@ -14,7 +14,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Annotated, List, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -80,6 +80,9 @@ from .utils import adaptive_poll, automatic_step_delay, concise_job_title, error
 logger = logging.getLogger(__name__)
 
 
+OperatorAction = Annotated[bool, Header(alias="X-Operator-Action")]
+
+
 def session_binding(url: str) -> tuple[str, str]:
     """Return the persisted session URL and id for a recognizable Doubao chat URL."""
     value = (url or "").strip()
@@ -131,6 +134,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     timer_changed = asyncio.Event()
     active_processing = 0
     processing_job_ids: set[str] = set()
+    active_confirmation_jobs: set[str] = set()
     processing_waiters: dict[str, tuple[str, str]] = {}
     # Only machine-owned phases occupy a processing slot. Waiting for a human
     # (manual send / review) is already a terminal hand-off: keeping the slot
@@ -390,7 +394,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         held = {jid for jid, task in pending.items() if not task.done()}
         stale: set[str] = set()
         for jid in list(processing_job_ids):
-            if jid in live or jid in held:
+            if jid in live or jid in held or jid in active_confirmation_jobs:
                 continue
             try:
                 with db() as c:
@@ -405,12 +409,18 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         processing_job_ids.update(live)
         active_processing = len(processing_job_ids)
 
-    async def release_processing_job(jobid: str) -> None:
+    def drop_processing_slot(jobid: str) -> None:
         nonlocal active_processing
+        processing_job_ids.discard(jobid)
+        active_processing = len(processing_job_ids)
+
+    async def notify_processing_waiters() -> None:
         async with processing_condition:
-            processing_job_ids.discard(jobid)
-            active_processing = len(processing_job_ids)
             processing_condition.notify_all()
+
+    async def release_processing_job(jobid: str) -> None:
+        drop_processing_slot(jobid)
+        await notify_processing_waiters()
 
     def processing_waiter_order(jobid: str) -> tuple[str, str]:
         with db() as c:
@@ -424,6 +434,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     def processing_slot_available() -> bool:
         limit = local_processing_limit()
         return limit == 0 or len(processing_job_ids) < limit
+
+    def check_action_capacity(jobid: str, operator_action: bool) -> None:
+        """Check before a direct action moves a previous hand-off back to generating."""
+        sync_processing_job_ids()
+        if not operator_action and jobid not in processing_job_ids and not processing_slot_available():
+            raise HTTPException(409, "全局并发已满，请等待处理名额")
 
     def is_oldest_processing_waiter(jobid: str) -> bool:
         return bool(processing_waiters) and jobid == min(
@@ -439,7 +455,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ).fetchone()
         return bool(row and row["bypass_processing_limit"])
 
-    async def acquire_processing_job(jobid: str) -> None:
+    async def acquire_processing_job(jobid: str, *, operator_action: bool = False,
+                                     queued_worker: bool = False) -> None:
         """Give the next global processing slot to the oldest waiting job."""
         nonlocal active_processing
         async with processing_condition:
@@ -450,10 +467,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 processing_condition.notify_all()
                 try:
                     await processing_condition.wait_for(
-                        lambda: processing_limit_bypassed(jobid) or (
-                            processing_slot_available()
-                            and is_oldest_processing_waiter(jobid)
-                        )
+                        lambda: operator_action
+                        or (queued_worker and processing_limit_bypassed(jobid))
+                        or (processing_slot_available() and is_oldest_processing_waiter(jobid))
                     )
                     processing_job_ids.add(jobid)
                 finally:
@@ -462,12 +478,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             active_processing = len(processing_job_ids)
 
     @asynccontextmanager
-    async def browser_slot(jobid: str):
+    async def browser_slot(jobid: str, *, operator_action: bool = False, queued_worker: bool = False):
         nonlocal active_processing
         # Reconcile stale in-memory IDs before enforcing the limit. This matters
         # after an application restart and in long-lived hosts that switch DBs;
         # otherwise three vanished jobs can occupy every slot forever.
-        await acquire_processing_job(jobid)
+        await acquire_processing_job(jobid, operator_action=operator_action, queued_worker=queued_worker)
         try:
             yield
         finally:
@@ -478,17 +494,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     app.state.video_release_processing_job = release_processing_job
 
-    async def release_processing_job_later(jobid: str) -> None:
-        try:
-            await release_processing_job(jobid)
-        except Exception:
-            pass
-
     def schedule_processing_release(jobid: str) -> None:
+        # A new attempt on this ID can acquire a slot before the notification runs.
+        drop_processing_slot(jobid)
         try:
-            asyncio.get_running_loop().create_task(release_processing_job_later(jobid))
+            asyncio.get_running_loop().create_task(notify_processing_waiters())
         except RuntimeError:
-            processing_job_ids.discard(jobid)
+            pass
 
     async def acquire_queued_account_slot(jobid: str, account_id: str) -> bool:
         """Wait until the selected account is idle or the selection changes."""
@@ -1320,7 +1332,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (now, jobid),
             )
             c.execute(
-                "UPDATE video_web_jobs SET phase='queued',next_retry_at=? "
+                "UPDATE video_web_jobs SET phase='queued',next_retry_at=?,bypass_processing_limit=0 "
                 "WHERE job_id=?",
                 (next_at, jobid),
             )
@@ -1338,7 +1350,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return next_at
 
     async def worker(
-        jobid, req, avoid_account_id: str = "", auto_switch_allowed: bool = True
+        jobid, req, avoid_account_id: str = "", auto_switch_allowed: bool = True,
+        *, operator_action: bool = False,
     ):
         heartbeat_stop = asyncio.Event()
         heartbeat_task = None
@@ -1347,7 +1360,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         ctx = None
         worker_error_code = ""
         try:
-            async with browser_slot(jobid):
+            async with browser_slot(jobid, queued_worker=True):
                 with db() as c:
                     row = c.execute(
                         "SELECT status,account_id FROM jobs WHERE id=?", (jobid,)
@@ -1410,7 +1423,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         account_claimed = await acquire_queued_account_slot(jobid, req.account_id)
                         if not account_claimed:
                             return
-                        await acquire_processing_job(jobid)
+                        await acquire_processing_job(jobid, queued_worker=True)
                 # Claim the persisted state last. If another action changed the job
                 # while we waited, back out without starting.
                 with db() as c:
@@ -1420,7 +1433,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         "SELECT submit_mode,bypass_processing_limit FROM video_web_jobs WHERE job_id=?",
                         (jobid,),
                     ).fetchone()
-                    if web_row and web_row["bypass_processing_limit"]:
+                    if not operator_action and web_row and web_row["bypass_processing_limit"]:
                         req.submit_mode = web_row["submit_mode"] or "auto"
                     claimed = c.execute(
                         "UPDATE jobs SET status='opening',updated_at=? "
@@ -1904,7 +1917,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                       (jobid, item["status"], "操作者取消归档，任务回到处理完", now))
         return detail(jobid)
 
-    def create_generation(req: VideoRequest, *, retry_of_job_id: str = "", avoid_account_id: str = ""):
+    def create_generation(req: VideoRequest, *, retry_of_job_id: str = "", avoid_account_id: str = "",
+                          operator_action: bool = False):
         """Persist a generation request and optionally start it. Shared by the JSON and multipart entry points."""
         uses_local_defaults = req.submit_mode is None
         req.submit_mode = req.submit_mode or local_submit_mode()
@@ -1981,7 +1995,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
              "手动任务已排队：点击“进入调度”后将自动准备并自动发送"
              if req.submit_mode == "manual" else "任务已写入持久化队列")
         # 保留旧版来源账号字段用于兼容，自动选号统一按剩余额度排序。
-        if req.auto_start: start_worker(jobid, req, avoid_account_id)
+        if req.auto_start:
+            start_worker(jobid, req, avoid_account_id, bypass_processing_limit=operator_action)
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations", status_code=202, tags=["Doubao Web Video"])
@@ -2034,15 +2049,20 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if req.account_id:
             ensure_start_quota(jobid, req.account_id)
         with db() as c:
-            c.execute("UPDATE video_web_jobs SET dispatched_at=?,dispatch_revoked=0 WHERE job_id=?", (ts(), jobid))
+            # 每次放行单独决定并发豁免，后台重派和重启恢复也要重新等名额。
+            c.execute(
+                "UPDATE video_web_jobs SET dispatched_at=?,dispatch_revoked=0,"
+                "bypass_processing_limit=? WHERE job_id=?",
+                (ts(), int(bypass_processing_limit), jobid),
+            )
             if force_automatic:
                 req.submit_mode = "auto"
                 c.execute(
-                    "UPDATE video_web_jobs SET bypass_processing_limit=?,submit_mode='auto' WHERE job_id=?",
-                    (int(bypass_processing_limit), jobid),
+                    "UPDATE video_web_jobs SET submit_mode='auto' WHERE job_id=?",
+                    (jobid,),
                 )
         pending[jobid] = asyncio.create_task(
-            worker(jobid, req, avoid_account_id, auto_switch_allowed)
+            worker(jobid, req, avoid_account_id, auto_switch_allowed, operator_action=bypass_processing_limit)
         )
 
     @app.get("/api/v1/videos/generations/{jobid}",tags=["Doubao Web Video"])
@@ -2358,12 +2378,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return {"ok": True, "account_id": account_id, "day": day, "quota": quota, "message": message}
 
     @app.post("/api/v1/videos/generations/{jobid}/start",tags=["Doubao Web Video"])
-    async def start(jobid:str,x_api_key:Optional[str]=Header(None)):
+    async def start(jobid: str, operator_action: OperatorAction = False,
+                    x_api_key: Optional[str] = Header(None)):
         auth(x_api_key); ensure_schema()
         req = assemble_req(jobid)
         resolve_assets(req)
         if req.account_id and get_account(req.account_id)["archived"]: raise HTTPException(409,"账号已归档")
-        start_worker(jobid, req, avoid_account_for(jobid))
+        start_worker(jobid, req, avoid_account_for(jobid), bypass_processing_limit=operator_action)
         return detail(jobid)
 
     # Cached extension workers can POST a dispatch action but cannot PATCH settings.
@@ -2383,7 +2404,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return await update_processing_limit(ProcessingLimitSetting(processing_limit=limit))
 
     @app.post("/api/v1/videos/generations/{jobid}/dispatch", tags=["Doubao Web Video"])
-    async def dispatch_job(jobid: str, x_api_key: Optional[str] = Header(None)):
+    async def dispatch_job(jobid: str, operator_action: OperatorAction = False,
+                           x_api_key: Optional[str] = Header(None)):
         """把待处理任务放行进入调度队列，保留任务既定的执行方式。"""
         quota_job_prefix = "__exhaust_quota__"
         if jobid.startswith(quota_job_prefix):
@@ -2407,7 +2429,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if req.account_id and get_account(req.account_id)["archived"]:
             raise HTTPException(409, "账号已归档")
         # 调度只负责放行，不覆盖建单时保存的自动/人工执行方式。
-        start_worker(jobid, req, avoid_account_for(jobid))
+        start_worker(jobid, req, avoid_account_for(jobid), bypass_processing_limit=operator_action)
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/undispatch", tags=["Doubao Web Video"])
@@ -2453,14 +2475,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/dispatch-next", tags=["Doubao Web Video"])
-    async def dispatch_next_job(jobid: str, x_api_key: Optional[str] = Header(None)):
-        """Manually start or promote the oldest queued task beyond the processing limit."""
+    async def dispatch_next_job(jobid: str, operator_action: OperatorAction = False,
+                                x_api_key: Optional[str] = Header(None)):
+        """Dispatch the oldest queued task. A click may also promote a waiting worker."""
         auth(x_api_key); ensure_schema(); detail(jobid)
         async with dispatch_and_refresh_timer():
-            next_task = next_pending_task(jobid)
+            next_task = next_pending_task(jobid, include_dispatched=operator_action)
             if next_task is None:
                 raise HTTPException(409, "待处理队列中没有可手动放行的任务")
-            return await dispatch_selected_task(next_task, bypass_processing_limit=True)
+            return await dispatch_selected_task(next_task, bypass_processing_limit=operator_action)
 
     async def dispatch_selected_task(next_task: dict, *, bypass_processing_limit: bool):
         next_jobid = next_task["id"]
@@ -2720,7 +2743,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     )
 
     @app.post("/api/v1/videos/generations/{jobid}/prepare-manual", tags=["Doubao Web Video"])
-    async def prepare_manual(jobid: str, x_api_key: Optional[str] = Header(None)):
+    async def prepare_manual(jobid: str, operator_action: OperatorAction = False,
+                             x_api_key: Optional[str] = Header(None)):
         """Prepare the task page without sending, regardless of its saved submit mode."""
         auth(x_api_key); ensure_schema()
         item = detail(jobid)
@@ -2734,10 +2758,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         else:
             req = await reset_generation(jobid)
         req.submit_mode = "manual"
-        start_worker(jobid, req, avoid_account_for(jobid))
+        start_worker(jobid, req, avoid_account_for(jobid), bypass_processing_limit=operator_action)
         return detail(jobid)
 
-    async def restart_with_new_account(jobid: str, previous_account_id: str) -> None:
+    async def restart_with_new_account(jobid: str, previous_account_id: str, *,
+                                       operator_action: bool = False) -> None:
         item = detail(jobid)
         await close_previous_browser_before_restart(jobid, previous_account_id)
         if item["status"] == "queued":
@@ -2754,11 +2779,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "WHERE job_id=?",
                 (avoid_account_id, previous_account_id, previous_account_id, jobid),
             )
-        start_worker(jobid, req, avoid_account_id)
+        start_worker(jobid, req, avoid_account_id, bypass_processing_limit=operator_action)
 
     @app.post("/api/v1/videos/generations/{jobid}/restart-auto", tags=["Doubao Web Video"])
     async def restart_auto(
-        jobid: str, keep_account: bool = False, x_api_key: Optional[str] = Header(None),
+        jobid: str, keep_account: bool = False, operator_action: OperatorAction = False,
+        x_api_key: Optional[str] = Header(None),
     ):
         """Restart automatically on a new account or the explicitly retained account."""
         auth(x_api_key); ensure_schema()
@@ -2792,9 +2818,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     req = await reset_generation(
                         jobid, allow_unfinished=True, restart_account_id=previous_account_id,
                     )
-                    start_worker(jobid, req, force_automatic=True, bypass_processing_limit=True)
+                    start_worker(jobid, req, force_automatic=True, bypass_processing_limit=operator_action)
                 else:
-                    await restart_with_new_account(jobid, previous_account_id)
+                    await restart_with_new_account(jobid, previous_account_id, operator_action=operator_action)
             return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/reset",tags=["Doubao Web Video"])
@@ -2807,7 +2833,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/resend",tags=["Doubao Web Video"])
-    async def resend(jobid:str,confirm_resend:bool=False,x_api_key:Optional[str]=Header(None)):
+    async def resend(jobid: str, confirm_resend: bool = False, operator_action: OperatorAction = False,
+                     x_api_key: Optional[str] = Header(None)):
         """Backward-compatible reset-and-start operation, keeping the original job ID."""
         auth(x_api_key); ensure_schema()
         if not confirm_resend:
@@ -2816,7 +2843,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if item.get("account_id") and bool(account_value(get_account(item["account_id"]), "paused", 0)):
             raise HTTPException(409, "账号已暂停使用，请先恢复账号")
         req = await reset_generation(jobid)
-        start_worker(jobid, req, avoid_account_for(jobid))
+        start_worker(jobid, req, avoid_account_for(jobid), bypass_processing_limit=operator_action)
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/mark-failed",tags=["Doubao Web Video"])
@@ -2905,7 +2932,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     @app.post("/api/v1/videos/generations/{jobid}/retry", status_code=202,
               tags=["Doubao Web Video"])
-    async def retry_generation(jobid: str, confirm_retry: bool = False,
+    async def retry_generation(jobid: str, confirm_retry: bool = False, operator_action: OperatorAction = False,
                                x_api_key: Optional[str] = Header(None)):
         """Clone a terminal unfinished task and enqueue it with a newly selected account."""
         auth(x_api_key); ensure_schema()
@@ -2929,10 +2956,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         base_name = (req.task_name or original.get("task_name") or jobid).strip()
         req.task_name = (base_name + " · 重试")[:160]
         return create_generation(req, retry_of_job_id=jobid,
-                                 avoid_account_id=previous_account_id)
+                                 avoid_account_id=previous_account_id, operator_action=operator_action)
 
     @app.post("/api/v1/videos/generations/from-job/{jobid}",status_code=202,tags=["Doubao Web Video"])
-    async def from_job(jobid:str, submit_mode: str = "auto", x_api_key:Optional[str]=Header(None)):
+    async def from_job(jobid: str, submit_mode: str = "auto", operator_action: OperatorAction = False,
+                       x_api_key: Optional[str] = Header(None)):
         auth(x_api_key); ensure_schema()
         if submit_mode not in ("auto", "manual"):
             raise HTTPException(422, "submit_mode 必须是 auto 或 manual")
@@ -2957,7 +2985,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if submit_mode == "manual":
             emit(jobid, "queued", "人工发送任务已排队；请在任务列表点击“发送到豆包”")
         else:
-            start_worker(jobid, req, avoid_account_for(jobid))
+            start_worker(jobid, req, avoid_account_for(jobid), bypass_processing_limit=operator_action)
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/reconcile",tags=["Doubao Web Video"])
@@ -3372,7 +3400,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return {"ok": True, "job_id": jobid, "closed": False, "already_closed": True}
 
     @app.post("/api/v1/videos/generations/{jobid}/send", tags=["Doubao Web Video"])
-    async def send_prepared_job(jobid: str, confirm_send: bool = False,
+    async def send_prepared_job(jobid: str, confirm_send: bool = False, operator_action: OperatorAction = False,
                                 x_api_key: Optional[str] = Header(None)):
         """Click send for a task prepared through the manual workflow."""
         auth(x_api_key); ensure_schema()
@@ -3394,7 +3422,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         failure_recorded = False
         try:
             async with locks.setdefault(account_id, asyncio.Lock()):
-                async with browser_slot(jobid):
+                async with browser_slot(jobid, operator_action=operator_action):
                     await page.bring_to_front()
                     await dismiss_blocking_dialogs(page)
                     before = await read_state(page)
@@ -3444,7 +3472,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     @app.post("/api/v1/videos/generations/{jobid}/send-confirmation", tags=["Doubao Web Video"])
     async def send_confirmation(jobid: str, payload: Optional[ConfirmationSendRequest] = None,
-                                confirm_send: bool = False,
+                                confirm_send: bool = False, operator_action: OperatorAction = False,
                                 x_api_key: Optional[str] = Header(None)):
         """Send a selected confirmation preset on the job's saved conversation page."""
         auth(x_api_key); ensure_schema()
@@ -3491,6 +3519,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         needs_new_attempt = item["status"] == "needs_review"
         page = None
         created_page = False
+        if jobid in active_confirmation_jobs:
+            raise HTTPException(409, "任务正在发送确认语")
+        check_action_capacity(jobid, operator_action)
+        active_confirmation_jobs.add(jobid)
+        processing_job_ids.add(jobid)
         try:
             ctx = await browser(account_id)
             if reusable:
@@ -3586,7 +3619,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 else:
                     c.execute("UPDATE video_web_jobs SET error_code='' WHERE job_id=?", (jobid,))
             if not item["web"].get("operator_takeover"):
-                await begin_recall(jobid)
+                await begin_recall(jobid, operator_action=operator_action)
             return {"ok": True, "job_id": jobid, "preset_id": preset["id"],
                     "preset_name": preset["name"], "how": how,
                     "message": "确认语已发送"}
@@ -3596,6 +3629,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 exc,
             )
             raise
+        finally:
+            active_confirmation_jobs.discard(jobid)
+            if jobid not in persisted_processing_job_ids():
+                await release_processing_job(jobid)
 
     def claim_recall(jobid: str, preserve_downloaded: bool = False) -> str:
         """Atomically claim a persisted recall lease; stale leases may be reclaimed.
@@ -3651,7 +3688,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             c.execute("""UPDATE video_web_jobs SET recall_state='', recall_token='', recall_started_at=''
                          WHERE job_id=? AND recall_token=?""", (jobid, token))
 
-    async def recall_worker(jobid: str, account_id: str, token: str, preserve_downloaded: bool):
+    async def recall_worker(jobid: str, account_id: str, token: str, preserve_downloaded: bool,
+                            operator_action: bool):
         page = None
         download_succeeded = False
         daily_quota_exhausted = False
@@ -3665,7 +3703,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             is_manual = ((item["web"].get("submit_mode") or "auto") == "manual"
                          or (prepared is not None and not prepared.is_closed()))
             async with locks.setdefault(account_id, asyncio.Lock()):
-                async with browser_slot(jobid):
+                async with browser_slot(jobid, operator_action=operator_action):
                     ctx = await browser(account_id)
                     # 人工发送任务的页面可能还停在还没发消息的临时会话上；优先复用它，
                     # 这样用户在网页发送后 URL 已转成真实 /chat/<id> 时能一并记录下来。
@@ -3799,7 +3837,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             if download_succeeded:
                 await cleanup_downloaded_browser(jobid, account_id, page=page)
 
-    async def begin_recall(jobid: str, wait: bool = False, force_redownload: bool = False):
+    async def begin_recall(jobid: str, wait: bool = False, force_redownload: bool = False, *,
+                           operator_action: bool = False):
         async with account_condition:
             item = detail(jobid)
             preserve_downloaded = item["status"] == "downloaded"
@@ -3842,24 +3881,28 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             if replacing:
                 task.cancel()
             else:
+                if not preserve_downloaded:
+                    check_action_capacity(jobid, operator_action)
                 token = claim_recall(jobid, preserve_downloaded=preserve_downloaded)
+                if not preserve_downloaded:
+                    processing_job_ids.add(jobid)
                 account_owners.setdefault(account_id, set()).add(jobid)
                 if not wait:
                     pending[jobid] = asyncio.create_task(
-                        recall_worker(jobid, account_id, token, preserve_downloaded))
+                        recall_worker(jobid, account_id, token, preserve_downloaded, operator_action))
                     return detail(jobid)
         if replacing:
             await asyncio.gather(task, return_exceptions=True)
-            return await begin_recall(jobid, wait=wait, force_redownload=force_redownload)
-        await recall_worker(jobid, account_id, token, preserve_downloaded)
+            return await begin_recall(jobid, wait=wait, force_redownload=force_redownload, operator_action=operator_action)
+        await recall_worker(jobid, account_id, token, preserve_downloaded, operator_action)
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/recall", tags=["Doubao Web Video"])
-    async def recall(jobid: str, force_redownload: bool = False,
+    async def recall(jobid: str, force_redownload: bool = False, operator_action: OperatorAction = False,
                      x_api_key: Optional[str] = Header(None)):
         """Idempotently resume/download an existing result; never submits generation."""
         auth(x_api_key); ensure_schema()
-        return await begin_recall(jobid, force_redownload=force_redownload)
+        return await begin_recall(jobid, force_redownload=force_redownload, operator_action=operator_action)
 
     @app.post("/api/v1/videos/generations/{jobid}/takeover", tags=["Chrome Extension"])
     async def takeover_task(jobid: str, x_api_key: Optional[str] = Header(None)):
@@ -3896,7 +3939,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/resume-takeover", tags=["Chrome Extension"])
-    async def resume_takeover(jobid: str, x_api_key: Optional[str] = Header(None)):
+    async def resume_takeover(jobid: str, operator_action: OperatorAction = False,
+                              x_api_key: Optional[str] = Header(None)):
         """Resume every takeover by watching the bound page for the original result."""
         auth(x_api_key); ensure_schema()
         item = detail(jobid)
@@ -3904,7 +3948,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             raise HTTPException(409, "当前任务没有处于人工接管状态")
         # 人工可能已在接管期间完成发送或确认。无论接管发生在哪个阶段，
         # 都只复用原绑定页面等待原结果，不重置任务，也不重新提交生成请求。
-        await begin_recall(jobid, force_redownload=False)
+        await begin_recall(jobid, operator_action=operator_action)
         with db() as c:
             c.execute(
                 "UPDATE video_web_jobs SET operator_takeover=0 WHERE job_id=?",
@@ -3917,13 +3961,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/download-result", tags=["Doubao Web Video"])
-    async def download_result(jobid: str, confirm_review: bool = False,
+    async def download_result(jobid: str, confirm_review: bool = False, operator_action: OperatorAction = False,
                               x_api_key: Optional[str] = Header(None)):
         """Backward-compatible alias for the unified recall endpoint."""
         auth(x_api_key); ensure_schema()
         if not confirm_review:
             raise HTTPException(422, "必须明确确认已在豆包网页核对视频与分镜归属")
-        return await begin_recall(jobid, wait=True)
+        return await begin_recall(jobid, wait=True, operator_action=operator_action)
 
     @app.post("/api/v1/videos/generations/{jobid}/push-result", tags=["Doubao Web Video"])
     async def push_result(jobid: str):

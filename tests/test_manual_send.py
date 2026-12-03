@@ -69,6 +69,8 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
     with application.db() as conn:
         conn.execute("INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
                      ('account_1', '账号一', '', str(tmp_path / 'p1'), '2026-01-01T00:00:00+00:00'))
+        conn.execute("INSERT INTO accounts(id,name,note,profile_dir,created_at) VALUES(?,?,?,?,?)",
+                     ('account_2', '账号二', '', str(tmp_path / 'p2'), '2026-01-02T00:00:00+00:00'))
 
     async def goto_mock(self, *args, **kwargs):
         await self.set_content(HTML)
@@ -94,6 +96,8 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
             ctx = await browser.new_context()
 
             async def fake_browser(account_id):
+                if account_id == 'account_2':
+                    await asyncio.Event().wait()
                 assert account_id == 'account_1'
                 return ctx
 
@@ -104,6 +108,14 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
                 downloads_dir=tmp_path / 'videos', serialize=application.job_row)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=bridge),
                                          base_url='http://local') as client:
+                await client.put('/api/settings/processing-limit', json={'processing_limit': 1})
+                blocker = await client.post('/api/v1/videos/generations', json={
+                    'account_id': 'account_2', 'prompt': '占用唯一并发名额', 'submit_mode': 'auto', 'auto_start': True,
+                })
+                blocker.raise_for_status()
+                await asyncio.sleep(0)
+                assert (await client.get('/api/settings/processing-limit')).json()['active_processing'] == 1
+                click = {'X-Operator-Action': 'true'}
                 created = await client.post('/api/v1/videos/generations', json={
                     'account_id': 'account_1', 'project_id': '人工发送测试', 'episode_id': '1',
                     'shot_id': '1', 'prompt': '一只猫跳上窗台', 'mode': 'text2video',
@@ -115,7 +127,7 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
                 assert body['status'] == 'queued'
                 assert body['web']['submit_mode'] == submit_mode
 
-                started = await client.post(f'/api/v1/videos/generations/{jobid}/prepare-manual')
+                started = await client.post(f'/api/v1/videos/generations/{jobid}/prepare-manual', headers=click)
                 assert started.status_code == 200, started.text
 
                 state = None
@@ -140,8 +152,8 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
                 panel_url = '/api/v1/extension/tasks/resolve'
                 panel = (await client.get(panel_url, params={'binding_token': token})).json()
                 assert next(action for action in panel['actions'] if action['key'] == 'send')['enabled']
-                sent = await client.post(
-                    f'/api/v1/videos/generations/{jobid}/send?confirm_send=true')
+                sent = await asyncio.wait_for(client.post(
+                    f'/api/v1/videos/generations/{jobid}/send?confirm_send=true', headers=click), timeout=15)
                 assert sent.status_code == 200, sent.text
                 assert sent.json()['web']['manual_confirmation_pending'] == 1
                 panel = (await client.get(panel_url, params={'binding_token': token})).json()
@@ -161,7 +173,7 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
                     await asyncio.sleep(0.1)
                 assert await page.evaluate('window.__sends') == 1
 
-                linked = await client.post(f'/api/v1/videos/generations/{jobid}/recall')
+                linked = await client.post(f'/api/v1/videos/generations/{jobid}/recall', headers=click)
                 assert linked.status_code == 200, linked.text
 
                 for _ in range(150):
@@ -179,6 +191,9 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
                         break
                     await asyncio.sleep(0.05)
                 assert page.is_closed()
+                (await client.post(
+                    f"/api/v1/videos/generations/{blocker.json()['id']}/cancel?confirm_cancel=true"
+                )).raise_for_status()
 
             await browser.close()
 
