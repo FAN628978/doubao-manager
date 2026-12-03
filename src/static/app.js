@@ -410,8 +410,9 @@
     $('accountBatchResult').textContent='';
     renderAccounts();
     const failures=[];
-    try{
-      for(const account of accounts){
+    const pending=accounts.values();
+    async function processAccounts(){
+      for(const account of pending){
         const url=`/api/accounts/${encodeURIComponent(account.id)}`;
         try{
           if(action==='delete')await api(url,{method:'DELETE'});
@@ -428,6 +429,10 @@
         batch.done++;
         syncAccountSelection();
       }
+    }
+    try{
+      const concurrency=action==='read-login-methods'?Math.min(5,accounts.length):1;
+      await Promise.all(Array.from({length:concurrency},processAccounts));
       await refreshAll();
     }finally{
       state.accountBatch=null;
@@ -501,6 +506,14 @@
       <td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td>
     </tr>`).join(''):`<tr><td colspan="8"><div class="empty"><div class="empty-icon">◎</div>${emptyMessage}</div></td></tr>`;
     const busy=Boolean(state.accountBatch);
+    const unread=list.filter(a=>!a.doubao_id||!Array.isArray(a.login_bindings)||a.login_bindings.some(b=>!b.value));
+    const selectUnread=$('accountSelectUnread');
+    selectUnread.disabled=busy||!unread.length;
+    selectUnread.onclick=()=>{
+      state.selectedAccountIds=new Set(unread.map(a=>a.id));
+      $('accountBatchAction').value='read-login-methods';
+      renderAccounts();
+    };
     $('accountSearch').disabled=busy;
     duplicateFilter.disabled=busy;
     if(busy)$('accountsTable').querySelectorAll('input,button').forEach(el=>el.disabled=true);
