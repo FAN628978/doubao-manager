@@ -17,6 +17,7 @@
   state.selectedAccountIds=new Set();
   state.accountBatch=null;
   state.showDuplicateAccounts=false;
+  state.showMultiBindingAccounts=false;
   const viewNames = {overview:'工作概览',accounts:'账号管理',jobs:'分镜任务',integration:'API 接入'};
   const statusLabels = {queued:['排队中','yellow'],ready:['待人工提交','blue'],opening:['打开页面','blue'],configuring:['配置参数','blue'],uploading:['上传素材','blue'],downloading:['下载视频','blue'],submitting:['提交中','blue'],confirming:['发送确认语','blue'],generating:['生成中','blue'],awaiting_manual_send:['待人工发送','yellow'],needs_review:['需人工处理','red'],downloaded:['已归档','green'],failed:['失败','red']};
   const $ = (id) => document.getElementById(id);
@@ -373,6 +374,11 @@
     state.showDuplicateAccounts=!state.showDuplicateAccounts;
     renderAccounts();
   }
+  function toggleMultiBindingAccounts(){
+    clearPendingButtonInteraction();
+    state.showMultiBindingAccounts=!state.showMultiBindingAccounts;
+    renderAccounts();
+  }
   const readingMethods = new Set();
   function selectAccount(input){
     if(input.checked)state.selectedAccountIds.add(input.value);
@@ -467,19 +473,27 @@
   function renderAccounts(){
     const q=($('accountSearch')?.value||'').trim().toLowerCase();
 
-    const nameKey=account=>(account.name||'').trim().toLowerCase();
-    const nameCounts=new Map();
+    const doubaoId=account=>(account.doubao_id||'').trim();
+    const doubaoIdCounts=new Map();
     for(const account of state.accounts){
-      const name=nameKey(account);
-      if(name)nameCounts.set(name,(nameCounts.get(name)||0)+1);
+      const id=doubaoId(account);
+      if(id)doubaoIdCounts.set(id,(doubaoIdCounts.get(id)||0)+1);
     }
-    const duplicateIds=new Set(state.accounts.filter(a=>nameCounts.get(nameKey(a))>1).map(a=>a.id));
+    const duplicateIds=new Set(state.accounts.filter(a=>doubaoIdCounts.get(doubaoId(a))>1).map(a=>a.id));
     const duplicateFilter=$('accountDuplicateFilter');
-    duplicateFilter.textContent=`只看重名（${duplicateIds.size}）`;
+    duplicateFilter.textContent=`只看重复豆包号（${duplicateIds.size}）`;
     duplicateFilter.setAttribute('aria-pressed',String(state.showDuplicateAccounts));
     duplicateFilter.classList.toggle('primary',state.showDuplicateAccounts);
+    const multiBindingIds=new Set(state.accounts.filter(a=>
+      new Set(a.login_bindings?.map(b=>b.method)).size>=2
+    ).map(a=>a.id));
+    const multiBindingFilter=$('accountMultiBindingFilter');
+    multiBindingFilter.textContent=`只看多绑定（${multiBindingIds.size}）`;
+    multiBindingFilter.setAttribute('aria-pressed',String(state.showMultiBindingAccounts));
+    multiBindingFilter.classList.toggle('primary',state.showMultiBindingAccounts);
 
     const list=state.accounts.filter(a=>
+      (!state.showMultiBindingAccounts||multiBindingIds.has(a.id))&&
       (!state.showDuplicateAccounts||duplicateIds.has(a.id))&&`${a.name} ${a.note} ${a.doubao_id||''} ${a.id}`.toLowerCase().includes(q)
     );
     const visibleIds=new Set(list.map(a=>a.id));
@@ -488,13 +502,13 @@
     }
     $('accountCountLabel').textContent=`${state.accounts.length} 个档案 · 显示 ${list.length} 个`;
     if($('accountQuotaTotal'))$('accountQuotaTotal').textContent=quotaDuration(state.accounts.reduce((sum,a)=>sum+(Number(a.quota?.remaining_seconds)||0),0));
-    const emptyMessage=state.showDuplicateAccounts
-      ?(duplicateIds.size?'没有匹配的重名账号。':'没有发现重名账号。')
+    const emptyMessage=state.showMultiBindingAccounts?'当前筛选范围内没有多绑定账号。':state.showDuplicateAccounts
+      ?(duplicateIds.size?'没有匹配的重复豆包号。':'没有发现重复豆包号。')
       :'没有匹配的账号档案。点击“添加账号档案”创建。';
     $('accountsTable').innerHTML=list.length?list.map(a=>`<tr>
       <td class="select-col"><input type="checkbox" class="account-check" value="${esc(a.id)}" aria-label="选择账号 ${esc(a.name)}" onchange="selectAccount(this)" ${state.selectedAccountIds.has(a.id)?'checked':''}></td>
       <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
-      <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">重名</span>':''}</div><div class="cell-sub">豆包号 ${esc(a.doubao_id||'待读取')}</div>${a.note?`<div class="cell-sub">${esc(a.note)}</div>`:''}</div></div></td>
+      <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">豆包号重复</span>':''}</div><div class="cell-sub">豆包号 ${esc(a.doubao_id||'待读取')}</div>${a.note?`<div class="cell-sub">${esc(a.note)}</div>`:''}</div></div></td>
       <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
       <td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td>
       <td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td>
@@ -511,6 +525,7 @@
     };
     $('accountSearch').disabled=busy;
     duplicateFilter.disabled=busy;
+    multiBindingFilter.disabled=busy;
     if(busy)$('accountsTable').querySelectorAll('input,button').forEach(el=>el.disabled=true);
     syncAccountSelection();
   }

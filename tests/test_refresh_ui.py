@@ -1608,6 +1608,41 @@ def test_select_unread_accounts_within_search():
     asyncio.run(run())
 
 
+def test_multi_binding_filter_combines_with_search_and_duplicate_ids():
+    async def run():
+        server = Server()
+        template = server.accounts[0]
+        server.accounts = [
+            {**template, "id": key, "name": key, "doubao_id": public_id,
+             "login_bindings": [{"method": method, "value": None} for method in methods] if methods is not None else None}
+            for key, public_id, methods in (
+                ("a", "shared", ["手机号", "抖音"]), ("b", "shared", ["手机号"]),
+                ("c", "unique", ["手机号", "抖音", "Apple ID"]), ("d", None, None), ("e", None, []),
+            )
+        ]
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await _open_page(browser, server)
+                await page.get_by_role("button", name="账号管理").click()
+                multi = page.get_by_role("button", name="只看多绑定（2）")
+                await multi.click()
+                rows = page.locator("#accountsTable .account-check")
+                assert await rows.evaluate_all("els => els.map(el => el.value)") == ["a", "c"]
+                await page.fill("#accountSearch", "unique")
+                assert await rows.input_value() == "c"
+                await page.click("#accountDuplicateFilter")
+                assert await page.get_by_text("当前筛选范围内没有多绑定账号。").is_visible()
+                await page.fill("#accountSearch", "")
+                assert await rows.input_value() == "a"
+                await multi.click()
+                assert await rows.count() == 2
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
 def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh():
     async def run():
         server = Server()
@@ -1616,8 +1651,10 @@ def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh(
             {**template, "id": f"account_{index:02d}", "name": f"账号{index:02d}", "sequence": index}
             for index in range(1, 22)
         ]
-        server.accounts[0]["name"] = "Studio"
-        server.accounts[-1].update(name=" studio ", paused=True)
+        server.accounts[0].update(name="同名账号", doubao_id="user_123")
+        server.accounts[1].update(name="同名账号", doubao_id="user_456")
+        server.accounts[2]["doubao_id"] = "  "
+        server.accounts[-1].update(name="另一账号", doubao_id=" user_123 ", paused=True)
         async with async_playwright() as pw:
             browser = await launch_chromium(pw)
             try:
@@ -1625,8 +1662,8 @@ def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh(
                 await page.get_by_role("button", name="账号管理").click()
                 duplicate_filter = page.locator("#accountDuplicateFilter")
                 table = page.locator("#accountsTable")
-                marks = table.get_by_text("重名", exact=True)
-                await page.get_by_role("button", name="只看重名（2）", exact=True).wait_for()
+                marks = table.get_by_text("豆包号重复", exact=True)
+                await page.get_by_role("button", name="只看重复豆包号（2）", exact=True).wait_for()
                 assert await marks.count() == 2
 
                 await page.fill("#accountSearch", "account_01")
@@ -1640,10 +1677,10 @@ def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh(
                 assert await marks.count() == 2
                 assert await table.get_by_text("已暂停", exact=True).count() == 1
 
-                server.accounts[-1]["name"] = "另一账号"
+                server.accounts[-1]["doubao_id"] = "user_789"
                 await page.locator("#view-accounts").get_by_role("button", name="刷新").click()
-                await table.get_by_text("没有发现重名账号。").wait_for()
-                assert await duplicate_filter.inner_text() == "只看重名（0）"
+                await table.get_by_text("没有发现重复豆包号。").wait_for()
+                assert await duplicate_filter.inner_text() == "只看重复豆包号（0）"
 
                 await duplicate_filter.click()
                 assert await duplicate_filter.get_attribute("aria-pressed") == "false"
