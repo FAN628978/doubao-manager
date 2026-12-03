@@ -1424,6 +1424,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         if not account_claimed:
                             return
                         await acquire_processing_job(jobid, queued_worker=True)
+                # The account can be paused while this worker waits for either slot.
+                if account_value(get_account(req.account_id), "paused", 0):
+                    current = get_job(jobid)
+                    if current["status"] == "queued" and current["account_id"] == req.account_id:
+                        defer_job(jobid, "账号已暂停使用，等待恢复后重新调度")
+                    await release_processing_job(jobid)
+                    return
                 # Claim the persisted state last. If another action changed the job
                 # while we waited, back out without starting.
                 with db() as c:
@@ -2189,17 +2196,20 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (row["job_id"],),
             ).fetchall()
         item = detail(row["job_id"])
-        account_name = ""
-        if item.get("account_id"):
+        account_id = item.get("account_id") or ""
+        account_name = account_id
+        can_pause = False
+        if account_id:
             try:
-                account_name = account_label(item["account_id"])
-            except Exception:
-                account_name = item["account_id"]
+                account = get_account(account_id)
+                account_name = account_value(account, "name", "") or account_id
+                can_pause = not account_value(account, "paused", 0)
+            except HTTPException:
+                pass
         events_out = [dict(event) for event in reversed(recent)]
         last_event = events_out[-1] if events_out else {}
         next_task = next_pending_task(item["id"])
         takeover_active = bool(item["web"].get("operator_takeover"))
-        account_id = item.get("account_id") or ""
         manual_controls = []
         if takeover_active:
             manual_controls.append({
@@ -2224,11 +2234,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "reason": "" if account_id else "当前任务尚未分配账号",
             "confirm": "将当前账号的今日剩余额度调整到比当前任务时长少 1 秒；不会自动换号或重启任务。",
         }, {
-            "key": "zero_quota",
-            "label": "额度清 0",
-            "enabled": bool(account_id),
-            "reason": "" if account_id else "当前任务尚未分配账号",
-            "confirm": "将当前账号的今日剩余额度设为 0 秒，并暂停该账号的今日自动分配。",
+            "key": "pause_account",
+            "label": "暂停使用",
+            "enabled": can_pause,
+            "reason": "" if can_pause else ("账号已暂停或不可用" if account_id else "当前任务尚未分配账号"),
+            "confirm": "暂停当前账号接收新任务。可在账号管理中点击“恢复使用”。",
         }, {
             "key": "restart_auto",
             "label": "换号自动执行",
@@ -2355,27 +2365,28 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     @app.post("/api/v1/videos/generations/{jobid}/exhaust-account-quota", tags=["Chrome Extension"])
     async def exhaust_account_quota(jobid: str, x_api_key: Optional[str] = Header(None), zero: bool = False):
+        if zero:
+            return await pause_task_account(jobid, x_api_key)
         auth(x_api_key); ensure_schema()
-        if not zero:
-            return clear_job_account_quota(jobid)
+        return clear_job_account_quota(jobid)
+
+    @app.post("/api/v1/videos/generations/{jobid}/pause-account", tags=["Chrome Extension"])
+    async def pause_task_account(jobid: str, x_api_key: Optional[str] = Header(None)):
+        auth(x_api_key); ensure_schema()
         item = detail(jobid)
         account_id = item.get("account_id") or ""
         if not account_id:
             raise HTTPException(409, "当前任务尚未分配账号")
-        day = local_day()
-        message = f"账号 {account_label(account_id)} 今日剩余额度已清 0，明日恢复自动分配"
+        message = f"账号 {account_label(account_id)} 已暂停使用，可在账号管理中恢复"
         with db() as c:
-            c.execute(
-                "INSERT INTO local_settings(key,value) VALUES(?, '1') "
-                "ON CONFLICT(key) DO UPDATE SET value='1'",
-                (quota_exhausted_setting_key(account_id, day),),
-            )
+            if not c.execute("UPDATE accounts SET paused=1 WHERE id=?", (account_id,)).rowcount:
+                raise HTTPException(404, "账号不存在")
             c.execute(
                 "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
                 (jobid, item["status"], message, ts()),
             )
-            quota = quota_summary(c, account_id, day)
-        return {"ok": True, "account_id": account_id, "day": day, "quota": quota, "message": message}
+        return {"ok": True, "account_id": account_id, "paused": True, "message": message,
+                "day": item["quota"]["day"], "quota": item["quota"]}
 
     @app.post("/api/v1/videos/generations/{jobid}/start",tags=["Doubao Web Video"])
     async def start(jobid: str, operator_action: OperatorAction = False,
@@ -2412,11 +2423,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             return await exhaust_account_quota(
                 jobid.removeprefix(quota_job_prefix), x_api_key
             )
-        zero_quota_job_prefix = "__zero_quota__"
-        if jobid.startswith(zero_quota_job_prefix):
-            return await exhaust_account_quota(
-                jobid.removeprefix(zero_quota_job_prefix), x_api_key, zero=True
-            )
+        for prefix in ("__pause_account__", "__zero_quota__"):
+            if jobid.startswith(prefix):
+                return await pause_task_account(jobid.removeprefix(prefix), x_api_key)
         auth(x_api_key); ensure_schema()
         item = detail(jobid)
         if item["status"] not in ("queued", "ready"):

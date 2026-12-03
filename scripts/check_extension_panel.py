@@ -59,8 +59,8 @@ def payload(token: str) -> dict:
                 "reason": "", "confirm": "确认标记？",
             },
             {
-                "key": "zero_quota", "label": "额度清 0", "enabled": True,
-                "reason": "", "confirm": "将当前账号的今日剩余额度设为 0 秒",
+                "key": "pause_account", "label": "暂停使用", "enabled": True,
+                "reason": "", "confirm": "暂停当前账号接收新任务",
             },
             {
                 "key": "restart_auto", "label": "换号自动执行", "enabled": True,
@@ -221,7 +221,7 @@ async def verify_context(
     assert "账号 B" in second_text and "job-b" in second_text and "账号 A" not in second_text
     for label in [
         "提交素材", "确认发送", "发送确认语", "下载视频", "推送服务器",
-        "额度清理", "额度清 0", "换号自动执行", "本号重新执行", "下一个任务",
+        "额度清理", "暂停使用", "换号自动执行", "本号重新执行", "下一个任务",
     ]:
         assert label in first_text
     if not restarted:
@@ -264,30 +264,30 @@ async def verify_context(
             "/api/v1/videos/generations/job-a/recall?force_redownload=true",
             "/api/v1/videos/generations/job-a/push-result",
             "/api/v1/videos/generations/__exhaust_quota__job-a/dispatch",
-            "/api/v1/videos/generations/__zero_quota__job-a/dispatch",
+            "/api/v1/videos/generations/__pause_account__job-a/dispatch",
             "/api/v1/videos/generations/job-a/restart-auto",
             "/api/v1/videos/generations/job-a/restart-auto?keep_account=true",
             "/api/v1/videos/generations/job-a/dispatch-next",
         ]
         for index, action in enumerate(
-            ["prepare", "send", "confirm", "download", "push", "exhaust_quota", "zero_quota", "restart_auto",
+            ["prepare", "send", "confirm", "download", "push", "exhaust_quota", "pause_account", "restart_auto",
              "restart_same_account", "next_task"],
             start=1,
         ):
             if action == "exhaust_quota":
                 await first.get_by_role("button", name="额度清理", exact=True).click()
-            elif action == "zero_quota":
+            elif action == "pause_account":
                 menu = first.locator(".db-quota-menu")
                 toggle = menu.locator("summary")
-                zero = menu.get_by_role("button", name="额度清 0", exact=True)
-                await expect(zero).to_be_hidden()
+                pause = menu.get_by_role("button", name="暂停使用", exact=True)
+                await expect(pause).to_be_hidden()
                 await toggle.click()
-                await expect(menu.locator("button")).to_have_text(["额度清 0"])
-                await zero.press("Escape")
-                await expect(zero).to_be_hidden()
+                await expect(menu.locator("button")).to_have_text(["暂停使用"])
+                await pause.press("Escape")
+                await expect(pause).to_be_hidden()
                 await toggle.click()
-                await zero.click()
-                await expect(zero).to_be_hidden()
+                await pause.click()
+                await expect(pause).to_be_hidden()
             else:
                 await first.locator(
                     "#doubao-manager-extension-root"
@@ -431,7 +431,7 @@ async def check() -> None:
             "/api/v1/videos/generations/job-a/recall?force_redownload=true",
             "/api/v1/videos/generations/job-a/push-result",
             "/api/v1/videos/generations/__exhaust_quota__job-a/dispatch",
-            "/api/v1/videos/generations/__zero_quota__job-a/dispatch",
+            "/api/v1/videos/generations/__pause_account__job-a/dispatch",
             "/api/v1/videos/generations/job-a/restart-auto",
             "/api/v1/videos/generations/job-a/restart-auto?keep_account=true",
             "/api/v1/videos/generations/job-a/dispatch-next",

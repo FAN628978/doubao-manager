@@ -278,22 +278,22 @@
             <i>${index + 1}</i><span>${escapeHtml(action.label)}</span>
           </button>`).join("");
         const manualControls = task.manual_controls || [];
-        const zeroQuota = manualControls.find(control => control.key === "zero_quota");
+        const pauseAccount = manualControls.find(control => control.key === "pause_account");
         const manualButton = control => `
           <button type="button" class="db-manual-control" data-task-action="${escapeHtml(control.key)}"
             data-base-disabled="${!control.enabled}" ${control.enabled ? "" : "disabled"}
             title="${escapeHtml(control.enabled ? control.confirm : control.reason)}">${escapeHtml(control.label)}</button>`;
         const controls = manualControls.map(control => {
-          if (control === zeroQuota) return "";
+          if (control === pauseAccount) return "";
           const button = manualButton(control);
-          if (control.key === "exhaust_quota" && zeroQuota) {
-            const toggle = zeroQuota.enabled
+          if (control.key === "exhaust_quota" && pauseAccount) {
+            const toggle = pauseAccount.enabled
               ? `<details class="db-quota-menu">
-                  <summary class="db-manual-control db-quota-toggle" aria-label="更多额度操作" title="更多额度操作"></summary>
-                  ${manualButton(zeroQuota)}
+                  <summary class="db-manual-control db-quota-toggle" aria-label="更多账号操作" title="更多账号操作"></summary>
+                  ${manualButton(pauseAccount)}
                 </details>`
-              : `<button type="button" class="db-manual-control db-quota-toggle" aria-label="更多额度操作"
-                  title="${escapeHtml(zeroQuota.reason)}" disabled></button>`;
+              : `<button type="button" class="db-manual-control db-quota-toggle" aria-label="更多账号操作"
+                  title="${escapeHtml(pauseAccount.reason)}" disabled></button>`;
             return `<div class="db-quota-controls">${button}${toggle}</div>`;
           }
           return control.key === "next_task" ? `<div class="db-next-row">${button}</div>` : button;

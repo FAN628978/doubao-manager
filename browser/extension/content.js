@@ -63,10 +63,10 @@
           return;
         }
         panel.feedback(`正在执行：${definition.label}…`);
-        const quotaPrefix = {exhaust_quota: "__exhaust_quota__", zero_quota: "__zero_quota__"}[action];
+        const accountActionPrefix = {exhaust_quota: "__exhaust_quota__", pause_account: "__pause_account__"}[action];
         const response = await send({
-          type: "task.action", action: quotaPrefix ? "dispatch" : action,
-          jobId: quotaPrefix ? `${quotaPrefix}${task.job_id}` : task.job_id, presetId,
+          type: "task.action", action: accountActionPrefix ? "dispatch" : action,
+          jobId: accountActionPrefix ? `${accountActionPrefix}${task.job_id}` : task.job_id, presetId,
           operatorAction: true
         });
         if (!response?.ok) throw new Error(response?.error || "操作失败");

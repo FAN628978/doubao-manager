@@ -200,6 +200,27 @@ def _wait_status(client, job_id, wanted, timeout=10.0):
     return state
 
 
+def test_pausing_running_account_prevents_queued_job_from_starting(bridge):
+    with bridge["session"]() as client:
+        base = "/api/v1/videos/generations"
+        client.put("/api/settings/processing-limit", json={"processing_limit": 1}).raise_for_status()
+        request = {"account_id": "account_1", "submit_mode": "auto", "auto_start": True}
+        first = client.post(base, json={**request, "prompt": "正在执行"}).json()["id"]
+        assert _wait_status(client, first, set(web_api.ACTIVE))["status"] in web_api.ACTIVE
+        waiting = client.post(base, json={**request, "prompt": "等待名额"}).json()["id"]
+        client.post(f"{base}/{first}/pause-account").raise_for_status()
+        assert client.get(f"{base}/{first}").json()["status"] in web_api.ACTIVE
+        client.post(f"{base}/{first}/cancel?confirm_cancel=true").raise_for_status()
+        for _ in range(100):
+            job = client.get(f"{base}/{waiting}").json()
+            if job["web"]["next_retry_at"]:
+                break
+            time.sleep(0.01)
+        assert job["web"]["next_retry_at"] and job["status"] == "queued"
+        assert bridge["execution_accounts"] == ["account_1"]
+        assert client.get("/api/settings/processing-limit").json()["active_processing"] == 0
+
+
 def test_auto_execution_alone_does_not_release_new_jobs(bridge):
     """自动执行不能绕过全局倒计时。"""
     client = bridge["client"]

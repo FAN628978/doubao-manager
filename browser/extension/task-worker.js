@@ -16,6 +16,7 @@ const taskActions = {
   takeover: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/takeover`),
   resume_takeover: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/resume-takeover`),
   exhaust_quota: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/exhaust-account-quota`),
+  pause_account: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/pause-account`),
   restart_auto: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto`),
   restart_same_account: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/restart-auto?keep_account=true`),
   next_task: (post, jobId) => post(`/api/v1/videos/generations/${encodeURIComponent(jobId)}/dispatch-next`)
