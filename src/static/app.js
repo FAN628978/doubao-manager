@@ -410,9 +410,8 @@
     $('accountBatchResult').textContent='';
     renderAccounts();
     const failures=[];
-    const pending=accounts.values();
-    async function processAccounts(){
-      for(const account of pending){
+    try{
+      for(const account of accounts){
         const url=`/api/accounts/${encodeURIComponent(account.id)}`;
         try{
           if(action==='delete')await api(url,{method:'DELETE'});
@@ -429,10 +428,6 @@
         batch.done++;
         syncAccountSelection();
       }
-    }
-    try{
-      const concurrency=action==='read-login-methods'?Math.min(5,accounts.length):1;
-      await Promise.all(Array.from({length:concurrency},processAccounts));
       await refreshAll();
     }finally{
       state.accountBatch=null;

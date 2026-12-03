@@ -1517,7 +1517,9 @@ def test_account_batch_only_applies_to_selected_matches_and_keeps_failures():
 
         async def read(route):
             account_id = route.request.url.split("/")[-2]
-            calls.append(account_id)
+            calls.append(("start", account_id))
+            await asyncio.sleep(0.1)
+            calls.append(("respond", account_id))
             if account_id == "a":
                 await route.fulfill(status=409, json={"detail": "需要登录"})
             else:
@@ -1537,7 +1539,7 @@ def test_account_batch_only_applies_to_selected_matches_and_keeps_failures():
                 assert await head.is_checked()
                 await page.locator("#accountBatchRun").click()
                 await page.locator("#accountBatchResult").get_by_text("成功 1 个，失败 1 个", exact=False).wait_for()
-                assert sorted(calls) == ["a", "b"]
+                assert calls == [("start", "a"), ("respond", "a"), ("start", "b"), ("respond", "b")]
                 assert await page.locator('.account-check:checked').input_value() == "a"
                 assert await head.evaluate("el => el.indeterminate")
                 await page.locator("#accountBatchAction").select_option("delete")
@@ -1601,58 +1603,6 @@ def test_select_unread_accounts_within_search():
                 await page.fill("#accountSearch", "组 A2")
                 assert await select_unread.is_disabled()
             finally:
-                await browser.close()
-
-    asyncio.run(run())
-
-
-def test_account_batch_read_refills_five_slots_after_failure():
-    async def run():
-        server = Server()
-        server.accounts = [
-            {**server.accounts[0], "id": f"a{i}", "sequence": i} for i in range(1, 9)
-        ]
-        started = asyncio.Queue()
-        release = {account["id"]: asyncio.Event() for account in server.accounts}
-        active = peak = 0
-
-        async def read(route):
-            nonlocal active, peak
-            account_id = route.request.url.split("/")[-2]
-            active += 1
-            peak = max(peak, active)
-            started.put_nowait(account_id)
-            await release[account_id].wait()
-            active -= 1
-            if account_id == "a3":
-                await route.fulfill(status=409, json={"detail": "需要登录"})
-            else:
-                await route.fulfill(json={"doubao_id_read": True})
-
-        async with async_playwright() as pw:
-            browser = await launch_chromium(pw)
-            try:
-                page = await _open_page(browser, server)
-                await page.route("**/api/accounts/*/read-login-methods", read)
-                await page.get_by_role("button", name="账号管理").click()
-                await page.locator("#accountSelectAll").check()
-                await page.locator("#accountBatchRun").click()
-                first = [await asyncio.wait_for(started.get(), 5) for _ in range(5)]
-                assert set(first) == {"a1", "a2", "a3", "a4", "a5"}
-                release["a3"].set()
-                assert await asyncio.wait_for(started.get(), 5) == "a6"
-                # Keep four reads pending while the free slot processes the remaining accounts.
-                for current, following in (("a6", "a7"), ("a7", "a8")):
-                    release[current].set()
-                    assert await asyncio.wait_for(started.get(), 5) == following
-                for event in release.values():
-                    event.set()
-                await page.locator("#accountBatchResult").get_by_text("成功 7 个，失败 1 个", exact=False).wait_for()
-                assert peak == 5
-                assert await page.locator(".account-check:checked").input_value() == "a3"
-            finally:
-                for event in release.values():
-                    event.set()
                 await browser.close()
 
     asyncio.run(run())
