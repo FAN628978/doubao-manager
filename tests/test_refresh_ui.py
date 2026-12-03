@@ -1472,7 +1472,7 @@ def test_pending_web_job_can_select_or_restore_automatic_account():
     asyncio.run(run())
 
 
-def test_account_list_paginates_and_search_resets_to_first_page():
+def test_account_list_scrolls_and_filters_all_profiles():
     async def run():
         server = Server()
         template = server.accounts[0]
@@ -1489,23 +1489,82 @@ def test_account_list_paginates_and_search_resets_to_first_page():
                 page = await _open_page(browser, server)
                 await page.evaluate("() => switchView('accounts')")
 
-                assert await page.locator("#accountsTable tr").count() == 20
-                assert "第 1 / 3 页" in await page.inner_text("#accountPagination")
-                first_page = await page.inner_text("#accountsTable")
-                assert "account_01" in first_page
-                assert "account_21" not in first_page
-
-                await page.get_by_role("button", name="下一页").click()
-                second_page = await page.inner_text("#accountsTable")
-                assert "account_21" in second_page
-                assert "account_01" not in second_page
-                assert "第 2 / 3 页" in await page.inner_text("#accountPagination")
+                assert await page.locator("#accountsTable tr").count() == 45
+                scroll = page.locator(".account-scroll")
+                top = await scroll.evaluate("el => (el.scrollTop = el.scrollHeight, el.scrollTop)")
+                assert top > 0
+                await page.evaluate("() => renderAccounts()")
+                assert await scroll.evaluate("el => el.scrollTop") == top
 
                 await page.fill("#accountSearch", "账号45")
                 assert await page.locator("#accountsTable tr").count() == 1
-                assert "account_45" in await page.inner_text("#accountsTable")
-                assert await page.evaluate("() => state.accountPage") == 1
-                assert await page.locator("#accountPagination").is_hidden()
+                assert "账号45" in await page.inner_text("#accountsTable")
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
+def test_account_batch_only_applies_to_selected_matches_and_keeps_failures():
+    async def run():
+        server = Server()
+        template = server.accounts[0]
+        server.accounts = [
+            {**template, "id": key, "name": name, "sequence": index}
+            for index, (key, name) in enumerate([("a", "组 A1"), ("b", "组 A2"), ("c", "组 B")], 1)
+        ]
+        calls = []
+
+        async def read(route):
+            account_id = route.request.url.split("/")[-2]
+            calls.append(account_id)
+            if account_id == "a":
+                await route.fulfill(status=409, json={"detail": "需要登录"})
+            else:
+                await route.fulfill(json={"doubao_id_read": True})
+
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await _open_page(browser, server)
+                await page.route("**/api/accounts/*/read-login-methods", read)
+                await page.get_by_role("button", name="账号管理").click()
+                head = page.locator("#accountSelectAll")
+                await head.check()
+                await page.fill("#accountSearch", "组 A")
+                assert await page.locator(".account-check:checked").count() == 2
+                await page.evaluate("() => refreshAll()")
+                assert await head.is_checked()
+                await page.locator("#accountBatchRun").click()
+                await page.locator("#accountBatchResult").get_by_text("成功 1 个，失败 1 个", exact=False).wait_for()
+                assert calls == ["a", "b"]
+                assert await page.locator('.account-check:checked').input_value() == "a"
+                assert await head.evaluate("el => el.indeterminate")
+                await page.locator("#accountBatchAction").select_option("delete")
+                page.once("dialog", lambda dialog: dialog.dismiss())
+                await page.locator("#accountBatchRun").click()
+                assert await page.locator('.account-check:checked').input_value() == "a"
+                assert await page.locator("#accountBatchAction").input_value() == "delete"
+
+                requests = []
+
+                async def record(route):
+                    requests.append((route.request.method, route.request.url.split("/api/accounts/")[1]))
+                    await route.fulfill(json={"ok": True})
+
+                await page.route("**/api/accounts/**", record)
+                for action in ("open", "close", "pause", "resume", "delete"):
+                    await head.check()
+                    await page.locator("#accountBatchAction").select_option(action)
+                    if action == "delete":
+                        page.once("dialog", lambda dialog: dialog.accept())
+                    await page.locator("#accountBatchRun").click()
+                    await page.wait_for_function("() => !state.accountBatch && !state.selectedAccountIds.size")
+                    assert requests == [
+                        ("DELETE", key) if action == "delete" else ("POST", f"{key}/{action}")
+                        for key in ("a", "b")
+                    ]
+                    requests.clear()
             finally:
                 await browser.close()
 
@@ -1531,20 +1590,18 @@ def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh(
                 table = page.locator("#accountsTable")
                 marks = table.get_by_text("重名", exact=True)
                 await page.get_by_role("button", name="只看重名（2）", exact=True).wait_for()
-                assert await marks.count() == 1
+                assert await marks.count() == 2
 
                 await page.fill("#accountSearch", "account_01")
                 assert await marks.count() == 1
                 await page.fill("#accountSearch", "")
-                await page.get_by_role("button", name="下一页").click()
-                assert await marks.count() == 1
+                assert await marks.count() == 2
 
                 await duplicate_filter.click()
                 assert await duplicate_filter.get_attribute("aria-pressed") == "true"
                 assert await table.locator("tr").count() == 2
                 assert await marks.count() == 2
                 assert await table.get_by_text("已暂停", exact=True).count() == 1
-                assert await page.locator("#accountPagination").is_hidden()
 
                 server.accounts[-1]["name"] = "另一账号"
                 await page.locator("#view-accounts").get_by_role("button", name="刷新").click()
@@ -1553,7 +1610,7 @@ def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh(
 
                 await duplicate_filter.click()
                 assert await duplicate_filter.get_attribute("aria-pressed") == "false"
-                assert await table.locator("tr").count() == 20
+                assert await table.locator("tr").count() == 21
             finally:
                 await browser.close()
 

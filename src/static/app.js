@@ -14,9 +14,8 @@
   state.browserZoomPercent=75;
   state.autoSwitchOnException=false;
   state.settingAutoSwitchOnException=false;
-  state.accountPage=1;
-  state.accountPageSize=20;
-  state.accountQuery='';
+  state.selectedAccountIds=new Set();
+  state.accountBatch=null;
   state.showDuplicateAccounts=false;
   const viewNames = {overview:'工作概览',accounts:'账号管理',jobs:'分镜任务',integration:'API 接入'};
   const statusLabels = {queued:['排队中','yellow'],ready:['待人工提交','blue'],opening:['打开页面','blue'],configuring:['配置参数','blue'],uploading:['上传素材','blue'],downloading:['下载视频','blue'],submitting:['提交中','blue'],confirming:['发送确认语','blue'],generating:['生成中','blue'],awaiting_manual_send:['待人工发送','yellow'],needs_review:['需人工处理','red'],downloaded:['已归档','green'],failed:['失败','red']};
@@ -369,14 +368,75 @@
   function renderCurrent(options={}){renderOverview();renderAccounts();renderJobs(options);}
   function jobAccountOrder(accountId){const account=state.accounts.find(item=>item.id===accountId);return account&&Number(account.sequence)?String(Number(account.sequence)).padStart(2,'0'):'—';}
   function renderOverview(){const jobs=state.jobs.slice(0,5);$('overviewJobs').innerHTML=jobs.length?`<div class="mini-list">${jobs.map(j=>{const label=[j.project_id,j.episode_id,j.shot_id].filter(Boolean).join(' / ')||j.id;return `<div class="mini-row"><div class="avatar">${esc(jobAccountOrder(j.account_id))}</div><div class="mini-info"><strong>${esc(label)}</strong><span>${esc((j.prompt||'').slice(0,65))}${(j.prompt||'').length>65?'…':''}</span></div>${statusPill(j.status)}</div>`}).join('')}</div>`:`<div class="empty"><div class="empty-icon">▤</div>还没有任务。创建一个分镜任务开始使用。</div>`;}
-  function changeAccountPage(delta){state.accountPage+=Number(delta)||0;renderAccounts()}
   function toggleDuplicateAccounts(){
     clearPendingButtonInteraction();
     state.showDuplicateAccounts=!state.showDuplicateAccounts;
-    state.accountPage=1;
     renderAccounts();
   }
   const readingMethods = new Set();
+  function selectAccount(input){
+    if(input.checked)state.selectedAccountIds.add(input.value);
+    else state.selectedAccountIds.delete(input.value);
+    syncAccountSelection();
+  }
+  function selectAllAccounts(checked){
+    for(const input of $('accountsTable').querySelectorAll('.account-check')){
+      input.checked=checked;
+      if(checked)state.selectedAccountIds.add(input.value);
+      else state.selectedAccountIds.delete(input.value);
+    }
+    syncAccountSelection();
+  }
+  function syncAccountSelection(){
+    const total=$('accountsTable').querySelectorAll('.account-check').length;
+    const count=state.selectedAccountIds.size,batch=state.accountBatch;
+    const head=$('accountSelectAll');
+    head.checked=total>0&&count===total;
+    head.indeterminate=count>0&&count<total;
+    head.disabled=!total||Boolean(batch);
+    $('accountSelectedCount').textContent=batch?`${batch.label} ${batch.done}/${batch.total}`:`已选 ${count} 个账号`;
+    $('accountBatchAction').disabled=Boolean(batch);
+    $('accountBatchRun').disabled=!count||Boolean(batch)||readingMethods.size>0;
+  }
+  async function runAccountBatch(){
+    if(state.accountBatch||readingMethods.size)return;
+    const select=$('accountBatchAction'),action=select.value,label=select.selectedOptions[0].textContent;
+    const accounts=state.accounts.filter(a=>state.selectedAccountIds.has(a.id));
+    if(!accounts.length)return;
+    if(action==='delete'&&!confirm(`删除选中的 ${accounts.length} 个账号档案？\n\n登录资料和下载目录将移到回收站，任务记录保留。已打开窗口的账号需要先关闭窗口。`))return;
+    clearPendingButtonInteraction();
+    const batch={label,done:0,total:accounts.length};
+    state.accountBatch=batch;
+    $('accountBatchResult').textContent='';
+    renderAccounts();
+    const failures=[];
+    try{
+      for(const account of accounts){
+        const url=`/api/accounts/${encodeURIComponent(account.id)}`;
+        try{
+          if(action==='delete')await api(url,{method:'DELETE'});
+          else{
+            const result=await api(`${url}/${action}`,{method:'POST'});
+            if(action==='read-login-methods'&&result.doubao_id_read===false){
+              throw Error('绑定信息已更新，本次未读到豆包号');
+            }
+          }
+          state.selectedAccountIds.delete(account.id);
+        }catch(err){
+          failures.push(`#${account.sequence} ${account.name}（${err.message}）`);
+        }
+        batch.done++;
+        syncAccountSelection();
+      }
+      await refreshAll();
+    }finally{
+      state.accountBatch=null;
+      select.selectedIndex=0;
+      renderAccounts();
+    }
+    const summary=`${label}完成 · 成功 ${accounts.length-failures.length} 个，失败 ${failures.length} 个`;
+    $('accountBatchResult').textContent=failures.length?`${summary}。${failures.join('、')}`:summary;
+  }
   function loginMethodsText(methods){
     if (!Array.isArray(methods)) return '未记录';
     return methods.length ? methods.join('、') : '页面未显示已绑定方式';
@@ -406,7 +466,6 @@
   }
   function renderAccounts(){
     const q=($('accountSearch')?.value||'').trim().toLowerCase();
-    if(q!==state.accountQuery){state.accountQuery=q;state.accountPage=1}
 
     const nameKey=account=>(account.name||'').trim().toLowerCase();
     const nameCounts=new Map();
@@ -423,27 +482,29 @@
     const list=state.accounts.filter(a=>
       (!state.showDuplicateAccounts||duplicateIds.has(a.id))&&`${a.name} ${a.note} ${a.doubao_id||''} ${a.id}`.toLowerCase().includes(q)
     );
-    const pageSize=state.accountPageSize,totalPages=Math.max(1,Math.ceil(list.length/pageSize));
-    state.accountPage=Math.min(Math.max(1,state.accountPage),totalPages);
-    const start=(state.accountPage-1)*pageSize,pageList=list.slice(start,start+pageSize);
-    if($('accountCountLabel'))$('accountCountLabel').textContent=`${state.accounts.length} 个档案 · 显示 ${list.length} 个${list.length>pageSize?` · 第 ${state.accountPage}/${totalPages} 页`:''}`;
+    const visibleIds=new Set(list.map(a=>a.id));
+    for(const id of state.selectedAccountIds){
+      if(!visibleIds.has(id))state.selectedAccountIds.delete(id);
+    }
+    $('accountCountLabel').textContent=`${state.accounts.length} 个档案 · 显示 ${list.length} 个`;
     if($('accountQuotaTotal'))$('accountQuotaTotal').textContent=quotaDuration(state.accounts.reduce((sum,a)=>sum+(Number(a.quota?.remaining_seconds)||0),0));
     const emptyMessage=state.showDuplicateAccounts
       ?(duplicateIds.size?'没有匹配的重名账号。':'没有发现重名账号。')
       :'没有匹配的账号档案。点击“添加账号档案”创建。';
-    $('accountsTable').innerHTML=pageList.length?pageList.map(a=>`<tr>
+    $('accountsTable').innerHTML=list.length?list.map(a=>`<tr>
+      <td class="select-col"><input type="checkbox" class="account-check" value="${esc(a.id)}" aria-label="选择账号 ${esc(a.name)}" onchange="selectAccount(this)" ${state.selectedAccountIds.has(a.id)?'checked':''}></td>
       <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
       <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">重名</span>':''}</div><div class="cell-sub">豆包号 ${esc(a.doubao_id||'待读取')}</div>${a.note?`<div class="cell-sub">${esc(a.note)}</div>`:''}</div></div></td>
       <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
       <td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td>
       <td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td>
       <td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td>
-    </tr>`).join(''):`<tr><td colspan="7"><div class="empty"><div class="empty-icon">◎</div>${emptyMessage}</div></td></tr>`;
-    const pager=$('accountPagination');
-    if(pager){
-      pager.classList.toggle('hidden',list.length<=pageSize);
-      pager.innerHTML=`<span>第 ${state.accountPage} / ${totalPages} 页 · 本页 ${pageList.length} 个</span><div><button class="btn small" onclick="changeAccountPage(-1)" ${state.accountPage<=1?'disabled':''}>← 上一页</button><button class="btn small" onclick="changeAccountPage(1)" ${state.accountPage>=totalPages?'disabled':''}>下一页 →</button></div>`;
-    }
+    </tr>`).join(''):`<tr><td colspan="8"><div class="empty"><div class="empty-icon">◎</div>${emptyMessage}</div></td></tr>`;
+    const busy=Boolean(state.accountBatch);
+    $('accountSearch').disabled=busy;
+    duplicateFilter.disabled=busy;
+    if(busy)$('accountsTable').querySelectorAll('input,button').forEach(el=>el.disabled=true);
+    syncAccountSelection();
   }
   function accountOptions(selected,emptyLabel='暂不指定'){return `<option value="">${esc(emptyLabel)}</option>`+state.accounts.map(a=>`<option value="${esc(a.id)}" ${a.id===selected?'selected':''} ${a.paused&&a.id!==selected?'disabled':''}>${esc(a.name)}${a.paused?' · 已暂停':''} · ${esc(loginMethodsText(a.login_methods))}${a.browser_open?' · 窗口打开':''} · 剩${a.quota?.remaining_seconds??0}s</option>`).join('');}
   function fillAccountSelect(){$('jobAccount').innerHTML=accountOptions('');}

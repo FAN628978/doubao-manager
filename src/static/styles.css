@@ -311,8 +311,11 @@
     .settings-save-note{display:flex;align-items:flex-start;gap:10px;padding:11px 13px;border:1px solid #343b46;border-radius:10px;background:#171b22}.settings-save-note>span{display:grid;place-items:center;flex:0 0 18px;width:18px;height:18px;border-radius:50%;background:#2d3827;color:#b8f36b;font-size:10px;font-weight:850}.settings-save-note p{margin:0;color:#858f9e;font-size:9.5px;line-height:1.6}.settings-save-note strong{display:block;color:#c7ced8;font-size:10px}
     .account-name-line{display:flex;align-items:center;gap:6px}
     .account-name-line .pill{padding:2px 5px;flex-shrink:0}
-    .account-pagination{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 18px;border-top:1px solid #202630;color:var(--muted);font-size:10px}
-    .account-pagination>div{display:flex;gap:7px}.account-pagination .btn{min-width:82px}
+    .account-bulk-bar{padding:8px 18px;border-bottom:1px solid var(--line);font-size:11px;color:var(--muted)}
+    #accountBatchResult{overflow-wrap:anywhere;max-height:5em;overflow:auto}
+    .account-scroll{max-height:max(240px,calc(100dvh - 300px));overflow:auto}
+    .account-scroll th{position:sticky;top:0;z-index:1;background:var(--panel)}
+    .account-scroll tr:has(.account-check:checked){background:#1b2417}
     button:focus-visible{outline:none;box-shadow:var(--control-focus)!important}
     @media(max-width:650px){
       .actions .btn,.toolbar .btn,.modal-foot .btn{height:auto;min-height:36px;white-space:normal;line-height:1.35;padding:8px 10px}
@@ -321,7 +324,6 @@
       .next-row .btn{min-height:30px;white-space:normal;line-height:1.25;padding-top:6px;padding-bottom:6px}
       .job-bulk-actions .btn{flex:0 0 auto;width:auto;height:32px;min-height:32px;white-space:nowrap}
       .text-link{min-height:28px}
-      .account-pagination{align-items:stretch;flex-direction:column}.account-pagination>div{display:grid;grid-template-columns:1fr 1fr}.account-pagination .btn{width:100%}
       .task-setting-grid{grid-template-columns:1fr}.settings-section-head{align-items:flex-start;flex-direction:column;gap:4px}.settings-section-head p{text-align:left}.settings-flow{justify-content:flex-start}.task-settings-body{gap:15px}
     }
     @media(prefers-reduced-motion:reduce){
