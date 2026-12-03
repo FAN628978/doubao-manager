@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from playwright.async_api import async_playwright, BrowserContext, Error as BrowserError, Playwright
 
 from doubao_manager.account_names import read_doubao_account_name
-from doubao_manager.login_methods import LoginRequired, read_account_details
+from doubao_manager.login_methods import LoginRequired, configure_creation_output, read_account_details
 from doubao_manager.chrome_runtime import (
     extension_launch_args,
     resolve_project_chrome,
@@ -793,6 +793,12 @@ async def read_and_save_account_details(account_id: str):
         try:
             await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
             doubao_id, methods = await read_account_details(page)
+            try:
+                await configure_creation_output(page)
+                output_settings_applied = True
+            except BrowserError:
+                logger.warning("未能完成账号 %s 的内容生成与产物设置", account_id, exc_info=True)
+                output_settings_applied = False
         finally:
             with suppress(BrowserError):
                 await page.close()
@@ -809,9 +815,10 @@ async def read_and_save_account_details(account_id: str):
         )
         if not changed.rowcount:
             raise HTTPException(409, "读取期间账号档案已更改，请刷新后重试。")
-    if doubao_id is not None:
+    if doubao_id is not None and output_settings_applied:
         await close_account_browser_context(account_id, read_context=context)
-    return {**account_row(get_account(account_id)), "doubao_id_read": doubao_id is not None}
+    return {**account_row(get_account(account_id)), "doubao_id_read": doubao_id is not None,
+            "output_settings_applied": output_settings_applied}
 
 
 @app.post("/api/accounts/{account_id}/open")

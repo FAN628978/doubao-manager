@@ -1542,6 +1542,12 @@ def test_account_batch_only_applies_to_selected_matches_and_keeps_failures():
                 assert calls == [("start", "a"), ("respond", "a"), ("start", "b"), ("respond", "b")]
                 assert await page.locator('.account-check:checked').input_value() == "a"
                 assert await head.evaluate("el => el.indeterminate")
+                await page.route("**/api/accounts/a/read-login-methods", lambda route: route.fulfill(
+                    json={"doubao_id_read": True, "output_settings_applied": False}
+                ))
+                await page.locator("#accountBatchRun").click()
+                await page.locator("#accountBatchResult").filter(has_text="素材合规确认，请重试").wait_for()
+                assert await page.locator('.account-check:checked').input_value() == "a"
                 await page.locator("#accountBatchAction").select_option("delete")
                 page.once("dialog", lambda dialog: dialog.dismiss())
                 await page.locator("#accountBatchRun").click()

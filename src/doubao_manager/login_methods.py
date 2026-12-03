@@ -14,6 +14,36 @@ class LoginRequired(Exception):
     pass
 
 
+async def configure_creation_output(page: Page) -> None:
+    async def open_output_settings():
+        await page.get_by_test_id("settings-category-general").click()
+        await page.get_by_text("内容生成与产物设置", exact=True).click()
+
+    await open_output_settings()
+    await page.get_by_test_id("setup_watermark_control").click()
+    media = page.get_by_test_id("watermark-image-video-setting")
+    await media.get_by_text(re.compile(r"^(有水印|无水印)$")).wait_for()
+    if await media.get_by_text("有水印", exact=True).is_visible():
+        await media.click()
+        popover = page.get_by_test_id("watermark-image-video-popover")
+        await popover.locator('button[aria-checked="false"]:enabled').click()
+        # The row updates optimistically. Wait for the save to finish as well.
+        await popover.locator('button[aria-checked="true"]:enabled').wait_for()
+        await media.get_by_text("无水印", exact=True).wait_for()
+        await media.click()
+
+    await open_output_settings()
+    compliance = page.get_by_test_id("setup_material_compliance")
+    await compliance.get_by_text(re.compile(r"^(去确认|已确认)$")).wait_for()
+    if await compliance.get_by_text("去确认", exact=True).is_visible():
+        await compliance.click()
+        row = page.get_by_test_id("material-compliance-confirm-switch")
+        await row.locator('button[aria-checked="false"]:enabled').click()
+        await row.locator('button[aria-checked="true"]:enabled').wait_for()
+        await open_output_settings()
+        await compliance.get_by_text("已确认", exact=True).wait_for()
+
+
 # Doubao renders the binding label and its displayed account value in separate spans.
 READ_ROWS = r"""labels => {
     const root = document.querySelector('[data-testid="setup_account_app"]');

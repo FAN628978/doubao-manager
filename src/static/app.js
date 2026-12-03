@@ -423,8 +423,9 @@
           if(action==='delete')await api(url,{method:'DELETE'});
           else{
             const result=await api(`${url}/${action}`,{method:'POST'});
-            if(action==='read-login-methods'&&result.doubao_id_read===false){
-              throw Error('绑定信息已更新，本次未读到豆包号');
+            if(action==='read-login-methods'){
+              const warning=accountReadWarning(result);
+              if(warning)throw Error(warning);
             }
           }
           state.selectedAccountIds.delete(account.id);
@@ -454,6 +455,12 @@
       `<div class="login-binding"><strong>${esc(method)}</strong> ${esc(value ?? '内容待读取')}</div>`
     ).join('');
   }
+  function accountReadWarning(account){
+    const issues=[];
+    if(account.doubao_id_read===false)issues.push('本次未读到豆包号');
+    if(account.output_settings_applied===false)issues.push('未能完成图片、视频无水印或素材合规确认，请重试');
+    return issues.length ? '绑定信息已更新，'+issues.join('；') : '';
+  }
   async function readAccountMethods(id){
     if (readingMethods.has(id)) return;
     readingMethods.add(id);
@@ -461,8 +468,9 @@
     try {
       const account=await api(`/api/accounts/${encodeURIComponent(id)}/read-login-methods`,{method:'POST'});
       await refreshAll();
-      const idText=account.doubao_id_read ? `豆包号 ${account.doubao_id}` : '本次未读到豆包号';
-      toast(`${account.name} · ${idText} · ${loginMethodsText(account.login_methods)}`);
+      const warning=accountReadWarning(account);
+      if(warning)toast(`${account.name} · ${warning}`,true);
+      else toast(`${account.name} · 豆包号 ${account.doubao_id} · ${loginMethodsText(account.login_methods)} · 图片和视频无水印，素材合规已确认`);
     } catch(err) {
       toast(err.message,true);
     } finally {
@@ -509,7 +517,7 @@
       <td class="select-col"><input type="checkbox" class="account-check" value="${esc(a.id)}" aria-label="选择账号 ${esc(a.name)}" onchange="selectAccount(this)" ${state.selectedAccountIds.has(a.id)?'checked':''}></td>
       <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
       <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">豆包号重复</span>':''}</div><div class="cell-sub">豆包号 ${esc(a.doubao_id||'待读取')}</div>${a.note?`<div class="cell-sub">${esc(a.note)}</div>`:''}</div></div></td>
-      <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
+      <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" title="读取豆包号和绑定信息，同时开启图片和视频无水印并确认素材合规承诺" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
       <td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td>
       <td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td>
       <td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td>

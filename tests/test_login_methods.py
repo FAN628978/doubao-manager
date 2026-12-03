@@ -37,6 +37,7 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
             browser = await launch_chromium(pw)
             state = "complete"
             original = None
+            setting_clicks = []
 
             async def open_profile(account_id, *, focus_existing):
                 nonlocal original
@@ -45,6 +46,7 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                 if account_id in application.open_contexts:
                     return application.open_contexts[account_id]
                 context = await browser.new_context()
+                await context.expose_function("recordSettingClick", lambda kind: setting_clicks.append(kind))
                 original = await context.new_page()
                 await context.route("**/*", serve)
                 application.open_contexts[account_id] = context
@@ -89,6 +91,47 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                         <aside hidden data-testid="settings-category-user-profile">
                           <span>账号昵称</span><small>豆包号：user_Example01</small>
                         </aside><iframe></iframe>"""
+                    body += """
+                        <button data-testid="settings-category-general" onclick="show('general')">通用</button>
+                        <section id="general" hidden><button onclick="show('outputs')">内容生成与产物设置</button></section>
+                        <section id="outputs" hidden>
+                          <button data-testid="setup_watermark_control" onclick="show('watermark')">AI 生成水印管理</button>
+                          <button data-testid="setup_material_compliance" onclick="show('material')">素材合规承诺
+                            <span id="status"></span></button>
+                        </section>
+                        <section id="watermark" hidden>
+                          <button data-testid="watermark-office-resource-setting">生成的文档、表格、PPT<span>有水印</span></button>
+                          <button data-testid="watermark-image-video-setting"
+                            onclick="const box=document.getElementById('popover');box.hidden=!box.hidden">
+                            生成的图片、视频<span id="mediaStatus"></span></button>
+                          <div data-testid="watermark-image-video-popover" id="popover" hidden>
+                            <button aria-checked="false" onclick="save(this,'media')">确认去除 AI 生成水印</button></div>
+                        </section>
+                        <section id="material" hidden><div data-testid="material-compliance-confirm-switch">
+                          <button aria-checked="false" onclick="save(this,'material')">我已知晓并同意遵守</button>
+                        </div></section>
+                        <script>
+                        const alreadySet = ALREADY_SET;
+                        let mediaOn = alreadySet, confirmed = alreadySet;
+                        function show(id) {
+                          for (const section of document.querySelectorAll('section')) section.hidden = section.id !== id;
+                          document.querySelector('#mediaStatus').textContent = mediaOn ? '无水印' : '有水印';
+                          document.querySelector('#status').textContent = confirmed ? '已确认' : '去确认';
+                        }
+                        function save(button, kind) {
+                          recordSettingClick(kind);
+                          button.disabled = true;
+                          button.setAttribute('aria-checked','true');
+                          if (kind === 'media') document.querySelector('#mediaStatus').textContent = '无水印';
+                          setTimeout(() => {
+                            button.disabled = false;
+                            if (SAVE_FAILS) { button.setAttribute('aria-checked','false'); return; }
+                            if (kind === 'media') mediaOn = true;
+                            else confirmed = true;
+                          }, 150);
+                        }
+                        </script>""".replace("ALREADY_SET", json.dumps(state not in ("complete", "save_fails"))).replace(
+                            "SAVE_FAILS", json.dumps(state == "save_fails"))
                     if state == "loading":
                         body = body.replace("user_Example01", "user_Other")
                     if state == "no_id":
@@ -104,6 +147,8 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                 assert result["login_bindings"] == expected
                 assert result["doubao_id"] == "user_Example01"
                 assert result["doubao_id_read"] is True
+                assert result["output_settings_applied"] is True
+                assert setting_clicks == ["media", "material"]
                 assert result["browser_open"] is False and original.is_closed()
                 assert result["login_methods"] == [item["method"] for item in expected]
                 for state in ("visitor", "loading"):
@@ -119,6 +164,13 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                 assert result["browser_open"] is True and not original.is_closed()
                 assert result["doubao_id"] == "user_Example01"
                 assert result["login_bindings"] == expected
+                assert result["output_settings_applied"] is True
+                assert setting_clicks == ["media", "material"]
+                state = "save_fails"
+                result = await application.read_account_login_methods(account["id"])
+                assert result["output_settings_applied"] is False
+                assert result["browser_open"] and result["login_bindings"] == expected
+                assert setting_clicks == ["media", "material", "media"]
                 saved = client.patch(url, json={"login_methods": [], "login_bindings": []}).json()
                 assert saved["login_bindings"] == expected
                 state = "missing"
