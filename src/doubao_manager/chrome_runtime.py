@@ -21,6 +21,8 @@ CHROME_METADATA_URL = (
     "https://googlechromelabs.github.io/chrome-for-testing/"
     "last-known-good-versions-with-downloads.json"
 )
+CHROME_OFFICIAL_BASE = "https://storage.googleapis.com/chrome-for-testing-public/"
+CHROME_MIRROR_BASE = "https://cdn.npmmirror.com/binaries/chrome-for-testing/"
 
 
 class ChromeInstallError(RuntimeError):
@@ -291,7 +293,7 @@ def install_project_chrome(
     target_platform = chrome_platform()
     progress("正在查询 Chrome 稳定版…")
     metadata = _read_json(metadata_url, opener)
-    version, download_url = latest_stable_download(metadata, target_platform)
+    version, official_url = latest_stable_download(metadata, target_platform)
     current = resolve_project_chrome(root)
     if current is not None and not force:
         try:
@@ -313,21 +315,34 @@ def install_project_chrome(
     chrome_root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".install-", dir=chrome_root))
     archive = work / "chrome.zip"
-    extracted = work / "unpacked"
+    sources = [official_url]
+    if official_url.startswith(CHROME_OFFICIAL_BASE):
+        sources.insert(0, CHROME_MIRROR_BASE + official_url.removeprefix(CHROME_OFFICIAL_BASE))
     try:
-        progress(f"正在连接下载服务器，准备下载 Chrome {version}…")
-        sha256 = _download(download_url, archive, opener, progress)
-        extracted.mkdir()
-        progress("下载完成，正在校验并解压 Chrome…")
-        _safe_extract(archive, extracted)
-        executable = next(extracted.glob(f"**/{_executable_name()}"), None)
-        if executable is None or not executable.is_file():
-            raise ChromeInstallError("项目 Chrome 压缩包中缺少浏览器程序")
-        detected_version = version_probe(executable)
-        if detected_version != version:
-            raise ChromeInstallError(
-                f"项目 Chrome 版本校验失败：期望 {version}，实际 {detected_version}"
-            )
+        for index, download_url in enumerate(sources):
+            mirror = download_url != official_url
+            source = "国内镜像 npmmirror" if mirror else "版本清单中的下载源"
+            progress(f"正在从{source}下载 Chrome {version}…")
+            extracted = work / f"unpacked-{index}"
+            extracted.mkdir()
+            try:
+                sha256 = _download(download_url, archive, opener, progress)
+                progress("下载完成，正在校验并解压 Chrome…")
+                _safe_extract(archive, extracted)
+                executable = next(extracted.glob(f"**/{_executable_name()}"), None)
+                if executable is None or not executable.is_file():
+                    raise ChromeInstallError("项目 Chrome 压缩包中缺少浏览器程序")
+                detected_version = version_probe(executable)
+                if detected_version != version:
+                    raise ChromeInstallError(
+                        f"项目 Chrome 版本校验失败：期望 {version}，实际 {detected_version}"
+                    )
+            except ChromeInstallError as exc:
+                if not mirror:
+                    raise
+                progress(f"国内镜像安装失败（{exc}），正在切换到同版本的 Google 官方源…")
+                continue
+            break
         version_dir = chrome_root / version
         if not version_dir.exists():
             os.replace(extracted, version_dir)

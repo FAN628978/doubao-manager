@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import json
 import sys
@@ -155,6 +156,53 @@ def test_legacy_browser_remains_first_choice(tmp_path):
     managed.parent.mkdir(parents=True)
     managed.write_bytes(b"managed")
     assert resolve_project_chrome(tmp_path) == legacy
+
+
+@pytest.mark.parametrize("mirror_result", ["ok", "missing", "truncated", "invalid_zip", "wrong_version"])
+def test_mirror_preferred_with_same_version_fallback(tmp_path, mirror_result):
+    target = chrome_platform()
+    path = f"123.0.1.2/{target}/chrome-{target}.zip"
+    official = "https://storage.googleapis.com/chrome-for-testing-public/" + path
+    mirror = "https://cdn.npmmirror.com/binaries/chrome-for-testing/" + path
+    metadata_url = "https://metadata.test/stable.json"
+    metadata = {"channels": {"Stable": {"version": "123.0.1.2", "downloads": {
+        "chrome": [{"platform": target, "url": official}],
+    }}}}
+    archive = chrome_archive()
+    calls = []
+    messages = []
+
+    def opener(request, timeout):
+        url = request.full_url
+        calls.append(url)
+        if url == metadata_url:
+            return Response(json.dumps(metadata).encode())
+        assert url in (mirror, official)
+        if url == mirror:
+            if mirror_result == "missing":
+                raise OSError("404 Not Found")
+            if mirror_result == "invalid_zip":
+                return Response(b"not a zip")
+            if mirror_result == "truncated":
+                response = Response(archive[:100])
+                response.headers["Content-Length"] = str(len(archive))
+                return response
+        return Response(archive)
+
+    def version_probe(_path):
+        return "122" if calls[-1] == mirror and mirror_result == "wrong_version" else "123.0.1.2"
+
+    installed = install_project_chrome(
+        tmp_path, metadata_url=metadata_url, opener=opener,
+        version_probe=version_probe, progress=messages.append,
+    )
+    fallback = mirror_result != "ok"
+    assert calls == ([metadata_url, mirror, official] if fallback else [metadata_url, mirror])
+    assert any("切换" in msg for msg in messages) == fallback
+    manifest = json.loads((tmp_path / "browser/chrome/install.json").read_text(encoding="utf-8"))
+    assert manifest["source_url"] == installed.source_url == calls[-1]
+    assert installed.sha256 == hashlib.sha256(archive).hexdigest()
+    assert resolve_project_chrome(tmp_path) == installed.executable
 
 
 def test_rejects_corrupt_archive(tmp_path):

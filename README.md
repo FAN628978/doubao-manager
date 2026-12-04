@@ -48,6 +48,8 @@
 
 首次安装需要联网下载工具和依赖。运行 Chrome 需要 Windows 桌面会话及可访问豆包的网络。
 
+安装或更新项目 Chrome 时，脚本从 Google 官方版本清单确定稳定版，优先从 npmmirror 国内镜像下载安装包。镜像缺包、下载中断或校验失败时，会自动改用同版本、同平台的 Google 官方安装包。再次运行 `setup.bat` 或 `start.bat` 时会直接复用已安装的 Chrome。
+
 项目使用独立的 Chrome for Testing，首次运行时自动安装到 `browser/chrome/`；该目录不会提交到 Git，也不会修改 Windows 系统 Chrome。可用 `.\.venv\Scripts\python.exe scripts\install_chrome.py` 检查升级，用 `.\.venv\Scripts\python.exe scripts\check_chrome.py` 执行独立临时 Profile 启动自检。现有账号始终使用 `data/profiles/{account_id}`，安装或升级浏览器不会删除、迁移或重建 Profile。
 
 1. 从 GitHub 克隆仓库或解压源码 ZIP 到固定位置，例如 `D:\DoubaoAccountDeskV3`，**不要覆盖 V2 文件夹**。
