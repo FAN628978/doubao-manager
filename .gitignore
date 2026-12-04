@@ -10,6 +10,7 @@ data/
 .build-venv/
 .ruff_cache/
 .uv-cache/
+.tools/uv/
 .tmp/
 build/
 dist/

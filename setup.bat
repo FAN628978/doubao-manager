@@ -1,30 +1,36 @@
 @echo off
+setlocal
 chcp 65001 >nul
-set PYTHONUTF8=1
+set "PYTHONUTF8=1"
 cd /d "%~dp0"
-echo ==========================================
-echo Doubao Account Desk - Environment Setup
-echo ==========================================
-where python >nul 2>nul
+
+set "UV_UNMANAGED_INSTALL=%CD%\.tools\uv"
+set "PATH=%UV_UNMANAGED_INSTALL%;%PATH%"
+where uv.exe >nul 2>nul
 if errorlevel 1 (
-  echo [ERROR] 未找到 Python。请安装 Python 3.10 或更高版本，并勾选 Add Python to PATH。
+  echo 正在安装项目所需的 uv...
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Invoke-RestMethod 'https://astral.sh/uv/install.ps1' | Invoke-Expression"
+  if errorlevel 1 goto :fail
+)
+
+if not exist ".venv\Scripts\python.exe" (
+  echo 正在准备 Python 3.12 并创建项目虚拟环境...
+  uv.exe venv --python 3.12 .venv
+  if errorlevel 1 goto :fail
+)
+
+uv.exe pip install --python ".venv\Scripts\python.exe" -r requirements.txt
+if errorlevel 1 goto :fail
+".venv\Scripts\python.exe" scripts\install_chrome.py --if-missing
+if errorlevel 1 goto :fail
+
+if /i not "%~1"=="--startup" (
+  echo [OK] 环境已就绪。双击 start.bat 启动管理台。
   pause
-  exit /b 1
 )
-python -m pip install --upgrade pip
-if errorlevel 1 goto :fail
-python -m pip install -r requirements.txt
-if errorlevel 1 goto :fail
-python scripts\install_chrome.py
-if errorlevel 1 (
-  echo [WARN] 项目专用 Chrome 安装未完成。请检查网络后重新运行 setup.bat。
-)
-echo.
-echo [OK] 环境安装完成。双击 start.bat 启动。
-pause
 exit /b 0
+
 :fail
-echo.
-echo [ERROR] 安装失败，请检查 Python、网络和权限后重试。
-pause
+echo [ERROR] 环境准备失败，请检查上方报错，修复后重新运行 setup.bat。
+if /i not "%~1"=="--startup" pause
 exit /b 1
