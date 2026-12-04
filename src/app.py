@@ -282,7 +282,7 @@ class JobBulkDelete(BaseModel):
     job_ids: list[str] = Field(min_length=1)
 
 
-VALID_STATUSES = {"queued", "ready", "generating", "downloaded", "failed", "needs_review"}
+VALID_STATUSES = {"queued", "ready", "generating", "downloaded", "stopped", "needs_review"}
 # UI buckets. The web state machine only lets machine-owned phases occupy a
 # processing slot; waiting for a person is its own bucket. “已归档” is not a
 # status: it is the user-confirmed archive of a downloaded job (archived_at).
@@ -292,7 +292,7 @@ STATUS_BUCKETS = {
                    "confirming", "generating", "downloading"),
     "attention": ("awaiting_manual_send", "needs_review"),
     "archived": ("downloaded",),
-    "failed": ("failed",),
+    "stopped": ("stopped",),
 }
 JOB_DELETE_BLOCKED_STATUSES = {
     "pending", "opening", "configuring", "uploading", "submitting",
@@ -688,9 +688,9 @@ async def stats():
         downloaded_ids = {
             row["id"] for row in conn.execute("SELECT id FROM jobs WHERE status = 'downloaded'")
         }
-    # 处理完 = 已下载校验但用户还没手动归档；已归档 = 用户已归档。
+    # 处理完包含尚未手动归档的成片，以及操作者明确停止的任务。
     archived_count = len(archived_ids & downloaded_ids)
-    finished_count = len(downloaded_ids) - archived_count
+    finished_count = len(downloaded_ids) - archived_count + counts.get("stopped", 0)
     buckets = {
         "pending": (counts.get("queued", 0) + counts.get("ready", 0)),
         # 界面上“待人工”已并入“正在处理”之下，卡片与标签口径保持一致。
@@ -699,7 +699,7 @@ async def stats():
         "processing_running": sum(counts.get(status, 0) for status in STATUS_BUCKETS["processing"]),
         "attention": sum(counts.get(status, 0) for status in STATUS_BUCKETS["attention"]),
         "finished": finished_count,
-        "failed": counts.get("failed", 0),
+        "stopped": counts.get("stopped", 0),
         "archived": archived_count,
         "pending_unassigned": unassigned_pending,
         "pending_dispatched": dispatched_pending,

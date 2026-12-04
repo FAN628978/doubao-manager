@@ -136,7 +136,7 @@
     .next-row.has-page-actions .btn:nth-child(-n+4){grid-column:span 3}
     .next-row.has-page-actions .btn:nth-child(n+5){grid-column:span 2}
     .next-row.has-page-actions .btn:last-child:nth-child(odd){grid-column:span 2}
-    .next-utility{display:flex;gap:12px;align-items:center;padding-top:8px;border-top:1px dashed #2a313c}
+    .next-utility{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding-top:8px;border-top:1px dashed #2a313c}
     .next-utility .text-link{font-size:10px;font-weight:650}.text-link.danger{color:#ff9b9b}
     .next-utility .utility-action{padding:6px 8px;font-size:10px;justify-content:flex-start;white-space:nowrap}
     .next-hint{font-size:9.5px;color:#7f8999;line-height:1.45}

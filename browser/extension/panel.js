@@ -3,7 +3,7 @@
     queued: "排队中", opening: "打开页面", configuring: "配置参数", uploading: "上传素材",
     submitting: "提交中", confirming: "发送确认语", generating: "生成中",
     downloading: "下载视频", awaiting_manual_send: "待人工发送",
-    needs_review: "需人工处理", downloaded: "已归档", failed: "失败"
+    needs_review: "需人工处理", downloaded: "已归档", stopped: "已停止"
   };
 
   function escapeHtml(value) {

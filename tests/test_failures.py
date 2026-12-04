@@ -955,7 +955,8 @@ def test_download_result_requires_review_and_specific_page(tmp_path, monkeypatch
         assert client.post(endpoint + '?confirm_review=true').status_code == 422
 
 
-def test_download_result_archives_bound_video_without_duration_gate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failed_first", [False, True])
+def test_download_result_archives_bound_video_without_duration_gate(tmp_path, monkeypatch, failed_first):
     from fastapi import FastAPI
     import web_api
 
@@ -985,6 +986,9 @@ def test_download_result_archives_bound_video_without_duration_gate(tmp_path, mo
         def __init__(self):
             self.closed = False
 
+        def is_closed(self):
+            return self.closed
+
         async def goto(self, *_args, **_kwargs):
             return None
 
@@ -1004,7 +1008,7 @@ def test_download_result_archives_bound_video_without_duration_gate(tmp_path, mo
         return Ctx()
 
     async def fake_read_state(_page):
-        return {'failed': False, 'runningLast': False, 'awaitingConfirm': False,
+        return {'failed': failed_first, 'runningLast': False, 'awaitingConfirm': False,
                 'videoUrls': [], 'videoCards': 1, 'text': ''}
 
     async def fake_download_result(_page, _known, target, **_kwargs):
@@ -1027,8 +1031,24 @@ def test_download_result_archives_bound_video_without_duration_gate(tmp_path, mo
         r = client.post('/api/v1/videos/generations/job_pull/download-result?confirm_review=true')
         assert r.status_code == 200, r.text
         body = r.json()
+        if failed_first:
+            assert body['status'] == 'needs_review'
+            assert body['web']['error_code'] == 'GENERATION_FAILED'
+            assert not page.closed
+            endpoint = '/api/v1/videos/generations/job_pull'
+            client.post(endpoint + '/takeover').raise_for_status()
+            failed_first = False  # The operator resolved the error on the original page.
+            resumed = client.post(endpoint + '/resume-takeover')
+            assert resumed.json()['status'] == 'generating'
+            for _ in range(100):
+                body = client.get(endpoint).json()
+                if body['status'] != 'generating':
+                    break
+                time.sleep(0.02)
+            assert body['web']['result_source'] == 'manual_web_link'
+        else:
+            assert body['web']['result_source'] == 'bound_web_recall'
         assert body['status'] == 'downloaded'
-        assert body['web']['result_source'] == 'bound_web_recall'
         assert body['video_path'] and (tmp_path / body['video_path']).is_file()
         assert page.closed
 

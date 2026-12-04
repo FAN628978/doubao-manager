@@ -154,7 +154,7 @@ class Server:
                                             "finished": sum(1 for j in self.jobs
                                                             if j["status"] == "downloaded" and not j["archived"]),
                                             "archived": sum(1 for j in self.jobs if j["archived"]),
-                                            "failed": 0, "queued": 0}))
+                                            "stopped": 0, "queued": 0}))
         elif url.endswith("/api/settings/video-submit-mode"):
             if route.request.method == "PUT":
                 body = json.loads(route.request.post_data or "{}")
@@ -625,7 +625,7 @@ def test_takeover_task_enables_all_five_process_buttons():
         server.jobs = [_job(
             "job_takeover",
             status="needs_review",
-            operator_takeover=True,
+            operator_takeover=False,
         )]
         async with async_playwright() as pw:
             browser = await launch_chromium(pw)
@@ -637,9 +637,24 @@ def test_takeover_task_enables_all_five_process_buttons():
                 buttons = page.locator(
                     "#jobsTable tr[data-job-id='job_takeover'] .next-row > button"
                 )
+                async def handle_takeover(route):
+                    assert route.request.method == "POST"
+                    active = route.request.url.endswith("/takeover")
+                    server.jobs[0]["operator_takeover"] = active
+                    server.jobs[0]["status"] = "needs_review" if active else "generating"
+                    await route.fulfill(json={})
+
+                await page.route("**/generations/job_takeover/takeover", handle_takeover)
+                await page.route("**/generations/job_takeover/resume-takeover", handle_takeover)
+                await page.get_by_role("button", name="人工接管", exact=True).click()
+                resume = page.get_by_role("button", name="恢复原任务流程", exact=True)
+                await resume.wait_for()
                 assert await buttons.count() >= 5
                 for index in range(5):
                     assert not await buttons.nth(index).is_disabled()
+                await resume.click()
+                await page.get_by_role("button", name="人工接管", exact=True).wait_for()
+                assert server.jobs[0]["status"] == "generating"
             finally:
                 await browser.close()
 
@@ -663,6 +678,7 @@ def test_resumed_takeover_displays_generating_not_downloading():
                 )
                 row = page.locator("#jobsTable tr[data-job-id='job_resumed']")
                 text = await row.inner_text()
+                assert await row.get_by_role("button", name="人工接管", exact=True).is_enabled()
                 assert "生成中" in text
                 assert "等待原结果" in text
                 assert "重新下载中" not in text

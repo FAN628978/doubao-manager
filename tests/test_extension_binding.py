@@ -288,7 +288,7 @@ def test_extension_quota_cleanup_keeps_one_second_less_than_current_task(tmp_pat
                 "VALUES('job_probe','','','','prompt','queued','2026-01-01','2026-01-01')"
             )
             # The second account must be idle before automatic allocation can use it.
-            connection.execute("UPDATE jobs SET status='failed' WHERE id='job_other_account'")
+            connection.execute("UPDATE jobs SET status='stopped' WHERE id='job_other_account'")
         assert bridge.state.video_assign_account_for("job_probe") == "account_2"
 
     with application.db() as connection:
@@ -382,7 +382,7 @@ def test_extension_pause_account_preserves_quota_until_resumed(tmp_path, monkeyp
         assert quota["manually_exhausted"] is False
         assert quota["reserved_seconds"] == 4
         assert quota["consumed_seconds"] == 5
-        connection.execute("UPDATE jobs SET status='failed' WHERE account_id='account_1'")
+        connection.execute("UPDATE jobs SET status='stopped' WHERE account_id='account_1'")
         connection.execute("UPDATE accounts SET paused=1 WHERE id='account_2'")
         connection.execute(
             "INSERT INTO jobs(id,project_id,episode_id,shot_id,prompt,status,created_at,updated_at) "
@@ -510,7 +510,7 @@ def test_takeover_and_resume_affect_only_bound_task(tmp_path, monkeypatch):
             assert connection.execute(
                 "SELECT operator_takeover FROM video_web_jobs WHERE job_id='job_0'"
             ).fetchone()[0] == 1
-            connection.execute("UPDATE jobs SET status='failed' WHERE id='job_1'")
+            connection.execute("UPDATE jobs SET status='stopped' WHERE id='job_1'")
         resumed = client.post("/api/v1/videos/generations/job_0/resume-takeover")
         assert resumed.status_code == 200, resumed.text
         assert resumed.json()["status"] == "generating"
@@ -523,9 +523,9 @@ def test_takeover_and_resume_affect_only_bound_task(tmp_path, monkeypatch):
 @pytest.mark.parametrize("takeover_status", [
     "opening", "configuring", "uploading", "submitting",
     "confirming", "generating", "downloading", "awaiting_manual_send",
-    "needs_review",
+    "needs_review", "stopped", "queued", "ready", "downloaded",
 ])
-def test_resume_takeover_always_waits_for_original_result(
+def test_takeover_and_resume_by_task_status(
     tmp_path, monkeypatch, takeover_status
 ):
     async def blocked_browser(_account_id):
@@ -535,14 +535,17 @@ def test_resume_takeover_always_waits_for_original_result(
     page = BoundPage()
     token = asyncio.run(bridge.state.video_bind_task_page("job_0", page))
     with application.db() as connection:
-        connection.execute("UPDATE jobs SET status='needs_review' WHERE id='job_0'")
-        connection.execute("UPDATE jobs SET status='failed' WHERE id='job_1'")
-        connection.execute(
-            "UPDATE video_web_jobs SET operator_takeover=1,takeover_status=? "
-            "WHERE job_id='job_0'",
-            (takeover_status,),
-        )
+        connection.execute("UPDATE jobs SET status=? WHERE id='job_0'", (takeover_status,))
+        connection.execute("UPDATE jobs SET status='stopped' WHERE id='job_1'")
     with TestClient(bridge) as client:
+        panel = client.get("/api/v1/extension/tasks/resolve", params={"binding_token": token}).json()
+        assert panel["takeover"]["can_takeover"]
+        assert panel["manual_controls"][0]["key"] == "takeover"
+        client.post("/api/v1/videos/generations/job_0/takeover").raise_for_status()
+        if takeover_status == "queued":
+            with application.db() as connection:
+                connection.execute("UPDATE video_web_jobs SET dispatched_at='2026-01-01' WHERE job_id='job_0'")
+            assert client.portal.call(bridge.state.video_resume_queue) == 0
         resolved = client.get(
             "/api/v1/extension/tasks/resolve",
             params={"binding_token": token},
@@ -552,9 +555,13 @@ def test_resume_takeover_always_waits_for_original_result(
 
         response = client.post("/api/v1/videos/generations/job_0/resume-takeover")
         assert response.status_code == 200, response.text
+        assert response.json()["web"]["operator_takeover"] == 0
+        if takeover_status in ("queued", "ready", "downloaded"):
+            assert response.json()["status"] == takeover_status
+            assert not response.json()["web"]["recall_state"]
+            return
         assert response.json()["status"] == "generating"
         assert response.json()["web"]["recall_state"] == "recalling"
-        assert response.json()["web"]["operator_takeover"] == 0
         with application.db() as connection:
             event = connection.execute(
                 "SELECT status,message FROM video_web_events WHERE job_id='job_0' "
@@ -562,6 +569,32 @@ def test_resume_takeover_always_waits_for_original_result(
             ).fetchone()
         assert event["status"] == "generating"
         assert "继续等待原结果" in event["message"]
+
+
+@pytest.mark.parametrize(("code", "expected"), [
+    ("GENERATION_FAILED", "needs_review"),
+    ("USER_CANCELED", "stopped"),
+    ("MANUAL_CONFIRMED_FAILED", "stopped"),
+])
+def test_legacy_failed_task_preserves_session_and_takeover(tmp_path, monkeypatch, code, expected):
+    bridge = build_bridge(tmp_path, monkeypatch)
+    token = asyncio.run(bridge.state.video_bind_task_page("job_0", BoundPage()))
+    url = "https://www.doubao.com/chat/12345678"
+    with application.db() as connection:
+        connection.execute("UPDATE jobs SET status='failed' WHERE id='job_0'")
+        connection.execute(
+            "UPDATE video_web_jobs SET phase='failed',error_code=?,web_page_url=? WHERE job_id='job_0'",
+            (code, url),
+        )
+    web_api.recover_interrupted_jobs(application.db, base_dir=tmp_path)
+    with TestClient(bridge) as client:
+        task = client.get("/api/v1/videos/generations/job_0").json()
+        assert task["status"] == task["web"]["phase"] == expected
+        assert task["web"]["error_code"] == code
+        assert task["web"]["web_page_url"] == url
+        panel = client.get("/api/v1/extension/tasks/resolve", params={"binding_token": token}).json()
+        assert panel["takeover"]["can_takeover"]
+        assert client.post("/api/v1/videos/generations/job_0/takeover").json()["web"]["operator_takeover"]
 
 
 def test_takeover_cancels_only_current_running_worker(tmp_path, monkeypatch):

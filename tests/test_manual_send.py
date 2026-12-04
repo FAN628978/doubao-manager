@@ -178,7 +178,7 @@ def test_manual_send_then_link_download(tmp_path, monkeypatch, submit_mode):
 
                 for _ in range(150):
                     state = (await client.get(f'/api/v1/videos/generations/{jobid}')).json()
-                    if state['status'] in ('downloaded', 'needs_review', 'failed'):
+                    if state['status'] in ('downloaded', 'needs_review', 'stopped'):
                         break
                     await asyncio.sleep(0.1)
                 assert state['status'] == 'downloaded', state
@@ -310,7 +310,7 @@ def test_resend_same_job_links_latest_page_and_keeps_job_id(tmp_path, monkeypatc
 
                 linked = await client.post(f'/api/v1/videos/generations/{jobid}/recall')
                 assert linked.status_code == 200, linked.text
-                state = await wait_status(client, jobid, ('downloaded', 'needs_review', 'failed'))
+                state = await wait_status(client, jobid, ('downloaded', 'needs_review', 'stopped'))
                 assert state['status'] == 'downloaded', state
                 assert state['id'] == jobid
                 assert state['web']['video_url'] == 'https://www.doubao.com/mock-2.mp4'
@@ -369,7 +369,7 @@ def test_manual_fail_verdict_is_visible_to_h3_and_releases_quota(tmp_path, monke
                 f'/api/v1/videos/generations/{jobid}/mark-failed?confirm_failed=true')
             assert marked.status_code == 200, marked.text
             body = marked.json()
-            assert body['status'] == 'failed'
+            assert body['status'] == 'stopped'
             assert body['web']['error_code'] == 'MANUAL_CONFIRMED_FAILED'
             assert '人工判定失败' in body['error_message']
             assert body['quota']['reserved_seconds'] == 0
@@ -386,7 +386,7 @@ def test_manual_fail_verdict_is_visible_to_h3_and_releases_quota(tmp_path, monke
             again = await client.post(
                 f'/api/v1/videos/generations/{jobid}/mark-failed?confirm_failed=true')
             assert again.status_code == 200
-            assert again.json()['status'] == 'failed'
+            assert again.json()['status'] == 'stopped'
             assert again.json()['quota']['reserved_seconds'] == 0
 
             # 自动任务不走人工判定。
@@ -422,7 +422,7 @@ def test_cancel_queued_task_releases_quota_and_allows_delete(tmp_path, monkeypat
         )
         assert canceled.status_code == 200, canceled.text
         body = canceled.json()
-        assert body['status'] == 'failed'
+        assert body['status'] == 'stopped'
         assert body['web']['error_code'] == 'USER_CANCELED'
         assert body['error_message'] == '任务已由操作者取消'
         assert body['quota']['reserved_seconds'] == 0

@@ -17,10 +17,10 @@ ACTIVE = ("opening", "configuring", "uploading", "submitting", "generating", "co
 MANUAL_WAIT = "awaiting_manual_send"
 SUBMISSION_STEP_SECONDS = 10
 CONFIRMATION_DELAY_SECONDS = 20
-# 操作者在管理台明确判定失败：与自动检测到的 failed 区分开，H3 收到该错误码后不再把
+# 操作者在管理台明确判定失败：记录人工终止原因，H3 收到该错误码后不再把
 # manual 任务当成“还能重新发送”而继续等待。
 MANUAL_FAILED = "MANUAL_CONFIRMED_FAILED"
-# 操作者主动取消：任务停止、释放资源，并进入可删除的 failed 终态。
+# 操作者主动取消：任务停止、释放资源，并进入可删除的 stopped 终态。
 USER_CANCELED = "USER_CANCELED"
 DAILY_QUOTA_EXHAUSTED = "DAILY_VIDEO_QUOTA_EXHAUSTED"
 DAILY_QUOTA_NOTICE = "今日视频生成免费额度已用完"
@@ -71,6 +71,6 @@ MAX_IMAGE = 15 * 1024 * 1024
 MAX_VIDEO = 600 * 1024 * 1024
 # 每个账号每天的视频生成额度（秒）。按本地日期归零；可用环境变量覆盖，便于灰度或调整额度。
 DAILY_VIDEO_SECONDS = int(os.getenv("DOUBAO_DAILY_VIDEO_SECONDS", "30") or "30")
-TERMINAL = ("downloaded", "needs_review", "failed")
+TERMINAL = ("downloaded", "needs_review", "stopped")
 REAL_CHAT_URL = re.compile(r"/chat/(?!local_|create-image(?:[/?#]|$))[0-9A-Za-z_-]+(?:[/?#]|$)")
 CHAT_PAGE_URL = re.compile(r"/chat/(?!create-image(?:[/?#]|$))([0-9A-Za-z_-]+)(?:[/?#]|$)")

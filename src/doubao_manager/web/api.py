@@ -306,6 +306,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         jobid: str, account_id: str | None, page=None
     ) -> str:
         """Close this task's page, or the account window when it is the last task."""
+        if detail(jobid)["web"].get("operator_takeover"):
+            return "page"
         bound_page = prepared_pages.pop(jobid, None)
         pages = []
         for candidate in (page, bound_page):
@@ -405,7 +407,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     ).fetchone()
             except sqlite3.OperationalError:
                 row = None
-            if row is None or row["status"] in ("downloaded", "failed", "needs_review"):
+            if row is None or row["status"] in ("downloaded", "stopped", "needs_review"):
                 stale.add(jid)
         processing_job_ids.difference_update(stale)
         processing_job_ids.update(live)
@@ -970,7 +972,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ).fetchone()
             prior_status = previous["status"] if previous else ""
             c.execute("UPDATE jobs SET status=?,updated_at=?,error_message=? WHERE id=?",
-                      (status, now, msg if status in ("needs_review", "failed") else "", jobid))
+                      (status, now, msg if status in ("needs_review", "stopped") else "", jobid))
             old_phase = web_previous["phase"] if web_previous else ""
             phase_started = now
             if (web_previous and old_phase == status
@@ -996,7 +998,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     "next_retry_at=? WHERE job_id=?",
                     (code, code, next_retry, jobid),
                 )
-            elif status not in ("needs_review", "failed"):
+            elif status not in ("needs_review", "stopped"):
                 c.execute(
                     "UPDATE video_web_jobs SET error_code='',error_class='',"
                     "next_retry_at='' WHERE job_id=?",
@@ -1023,7 +1025,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             c.execute("INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
                       (jobid,status,msg,now))
             settle_quota(c, jobid, status, prior_status=prior_status, error_code=code)
-        if status in ("downloaded", "failed"):
+        if status in ("downloaded", "stopped"):
             schedule_processing_release(jobid)
             schedule_account_release(previous["account_id"] if previous else "", jobid)
         elif status in ("needs_review", MANUAL_WAIT):
@@ -1076,7 +1078,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         except Exception:
             current = None
         current_status = current["status"] if current else ""
-        if current_status != "failed":
+        if current_status != "stopped":
             try:
                 emit(jobid, "needs_review", detail, code=code, url=url)
             except Exception:
@@ -1210,7 +1212,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 c.execute(
                     "INSERT INTO video_web_events(job_id,status,message,timestamp) "
                     "VALUES(?,?,?,?)",
-                    (jobid, "failed", f"任务已取消，但同步 H3 失败：{message}", ts()),
+                    (jobid, "stopped", f"任务已取消，但同步 H3 失败：{message}", ts()),
                 )
             return False
 
@@ -1224,7 +1226,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             c.execute(
                 "INSERT INTO video_web_events(job_id,status,message,timestamp) "
                 "VALUES(?,?,?,?)",
-                (jobid, "failed", "取消状态已同步到 H3", ts()),
+                (jobid, "stopped", "取消状态已同步到 H3", ts()),
             )
         return True
 
@@ -2051,7 +2053,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     "UPDATE video_web_jobs SET model=? WHERE job_id=?",
                     (req.model or "", jobid),
                 )
-            row = c.execute("SELECT status FROM jobs WHERE id=?", (jobid,)).fetchone()
+            row = c.execute(
+                "SELECT j.status,w.operator_takeover FROM jobs j JOIN video_web_jobs w ON w.job_id=j.id "
+                "WHERE j.id=?", (jobid,),
+            ).fetchone()
+            if row and row["operator_takeover"]:
+                raise HTTPException(409, "任务已由人工接管，请先恢复原任务流程")
             if not row or row["status"] != "queued":
                 raise HTTPException(409,"任务可能已提交或处理中，拒绝重复提交")
         # 所有 409 都已发生，才落下“已交给调度器”的标记，避免留下无 worker 的放行记录。
@@ -2102,7 +2109,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         pending_status = status in ("queued", "ready")
         dispatched = pending_status and bool(web.get("dispatched_at"))
         can_prepare = status in (
-            "queued", MANUAL_WAIT, "confirming", "generating", "needs_review", "failed"
+            "queued", MANUAL_WAIT, "confirming", "generating", "needs_review", "stopped"
         )
         first_key = "dispatch" if pending_status else "prepare"
         first_label = (
@@ -2142,7 +2149,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "label": "下载视频",
                 "enabled": takeover or (
                     not recalling and status in (
-                        "downloaded", "needs_review", "failed", MANUAL_WAIT, "confirming", "generating"
+                        "downloaded", "needs_review", "stopped", MANUAL_WAIT, "confirming", "generating"
                     ) and has_page
                 ),
                 "reason": (
@@ -2169,7 +2176,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "COALESCE(w.task_name,'') AS task_name "
                 "FROM jobs j JOIN video_web_jobs w ON w.job_id=j.id "
                 "WHERE j.status='queued' AND j.id<>? "
-                "AND COALESCE(w.bypass_processing_limit,0)=0 "
+                "AND COALESCE(w.operator_takeover,0)=0 AND COALESCE(w.bypass_processing_limit,0)=0 "
                 "AND (? OR COALESCE(w.dispatched_at,'')='') "
                 "ORDER BY j.created_at ASC,j.rowid ASC LIMIT 1",
                 (exclude_jobid, include_dispatched),
@@ -2219,9 +2226,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "label": "恢复原任务流程",
                 "enabled": True,
                 "reason": "",
-                "confirm": "结束人工接管，恢复为生成中并继续等待原结果？完成后会自动下载归档和回推，不会重新提交。",
+                "confirm": "结束人工接管并恢复原任务流程？已提交的任务将继续等待原结果。",
             })
-        elif item["status"] in (*ACTIVE, MANUAL_WAIT, "needs_review"):
+        else:
             manual_controls.append({
                 "key": "takeover",
                 "label": "人工接管",
@@ -2287,9 +2294,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             "takeover": {
                 "active": bool(item["web"].get("operator_takeover")),
                 "previous_status": item["web"].get("takeover_status") or "",
-                "can_takeover": not bool(item["web"].get("operator_takeover")) and item["status"] in (
-                    *ACTIVE, MANUAL_WAIT, "needs_review"
-                ),
+                "can_takeover": not takeover_active,
                 "can_resume": bool(item["web"].get("operator_takeover")),
             },
             "manual_controls": manual_controls,
@@ -2542,7 +2547,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         item = detail(jobid)
         if item["status"] == "downloaded":
             raise HTTPException(409,"任务已归档，无需重新开始")
-        resettable = ("queued", MANUAL_WAIT, "confirming", "generating", "needs_review", "failed")
+        resettable = ("queued", MANUAL_WAIT, "confirming", "generating", "needs_review", "stopped")
         if item["status"] not in resettable and not allow_unfinished:
             raise HTTPException(409,"任务正在执行；请等待当前浏览器操作结束后再重新开始")
         task = pending.get(jobid)
@@ -2570,7 +2575,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             new_attempt = item["status"] != "queued"
             if new_attempt:
                 # 旧尝试没有成功下载，不转为已消费；先释放旧预占，再为新尝试预占。
-                terminal_status = "failed" if item["status"] == "failed" else "needs_review"
+                terminal_status = "stopped" if item["status"] == "stopped" else "needs_review"
                 settle_quota(
                     c,
                     jobid,
@@ -2612,7 +2617,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                              error_code='', error_class='', next_retry_at='',
                              recall_state='', recall_token='', recall_started_at='',
                              dispatched_at='', bypass_processing_limit=0,
-                             manual_confirmation_pending=0,
+                             manual_confirmation_pending=0,operator_takeover=0,takeover_status='',
                              phase='queued', phase_started_at=?, last_heartbeat_at=?{quota_reset}
                          WHERE job_id=?""", (now, now, jobid))
             if keep_previous_page:
@@ -2627,8 +2632,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             )
             if restart_account_id:
                 c.execute(
-                    "UPDATE video_web_jobs SET operator_takeover=0,takeover_status='',"
-                    "extension_binding_token='' WHERE job_id=?", (jobid,),
+                    "UPDATE video_web_jobs SET extension_binding_token='' WHERE job_id=?", (jobid,),
                 )
                 message = f"操作者选择本号重新执行，使用账号 {restart_account_id} 重新提交任务"
             c.execute("INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
@@ -2706,11 +2710,16 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         jobid: str, previous_account_id: str, error_code: str
     ) -> None:
         """Best-effort one-shot account rotation for an automatic worker failure."""
+        lock = restart_locks.setdefault(jobid, asyncio.Lock())
+        if lock.locked():
+            return
         try:
             idle_close = idle_close_tasks.pop(previous_account_id, None)
             if idle_close is not None and not idle_close.done():
                 idle_close.cancel()
-            async with dispatch_and_refresh_timer():
+            async with lock, dispatch_and_refresh_timer():
+                if detail(jobid)["web"].get("operator_takeover"):
+                    return
                 req = await reset_generation(
                     jobid, rematch_account=True, keep_previous_page=True
                 )
@@ -2859,7 +2868,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     @app.post("/api/v1/videos/generations/{jobid}/mark-failed",tags=["Doubao Web Video"])
     async def mark_failed(jobid:str,confirm_failed:bool=False,x_api_key:Optional[str]=Header(None)):
-        """操作者人工判定失败：H3/外部调度会收到 failed，停止继续等待该任务。"""
+        """操作者人工判定失败：H3/外部调度可按 MANUAL_CONFIRMED_FAILED 识别人工判定结果，停止继续等待该任务。"""
         auth(x_api_key); ensure_schema()
         if not confirm_failed:
             raise HTTPException(422,"必须明确确认人工判定失败")
@@ -2868,14 +2877,14 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             raise HTTPException(409,"仅人工发送任务支持人工判定失败")
         if item["status"] == "downloaded":
             raise HTTPException(409,"任务已归档，不能判定失败")
-        if item["status"] not in ("queued", MANUAL_WAIT, "needs_review", "failed"):
+        if item["status"] not in ("queued", MANUAL_WAIT, "needs_review", "stopped"):
             raise HTTPException(409,"任务正在执行，请等待当前步骤结束再判定失败")
         task = pending.get(jobid)
         if task is not None and not task.done():
             raise HTTPException(409,"该任务正在执行，请稍后再判定")
-        if item["status"] == "failed" and item["web"].get("error_code") == MANUAL_FAILED:
+        if item["status"] == "stopped" and item["web"].get("error_code") == MANUAL_FAILED:
             return item
-        emit(jobid,"failed","人工判定失败：H3/外部调度将收到失败状态，不再等待该任务",code=MANUAL_FAILED)
+        emit(jobid,"stopped","人工判定失败：任务已停止，已记录人工判定结果",code=MANUAL_FAILED)
         return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/cancel", tags=["Doubao Web Video"])
@@ -2888,7 +2897,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         item = detail(jobid)
         if item["status"] == "downloaded":
             raise HTTPException(409, "任务已处理完成，不能取消")
-        if item["status"] == "failed":
+        if item["status"] == "stopped":
             if item["web"].get("error_code") == USER_CANCELED:
                 if item["web"].get("delivery_state") != "delivered":
                     await notify_cancellation(jobid)
@@ -2903,7 +2912,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             if pending.get(jobid) is task:
                 pending.pop(jobid, None)
 
-        emit(jobid, "failed", "任务已由操作者取消", code=USER_CANCELED)
+        emit(jobid, "stopped", "任务已由操作者取消", code=USER_CANCELED)
         await release_processing_job(jobid)
         account_id = item.get("account_id") or ""
         if account_id:
@@ -2950,12 +2959,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if not confirm_retry:
             raise HTTPException(422, "必须明确确认重新生成（可能再次消耗视频额度）")
         original = detail(jobid)
-        if original["status"] not in ("needs_review", "failed"):
-            raise HTTPException(409, "仅需人工处理或失败的未完成任务可以重新生成")
+        if original["status"] not in ("needs_review", "stopped"):
+            raise HTTPException(409, "仅需人工处理或已停止的任务可以重新生成")
         with db() as c:
             existing = c.execute(
                 """SELECT j.id,j.status FROM jobs j JOIN video_web_jobs w ON w.job_id=j.id
-                   WHERE w.retry_of_job_id=? AND j.status NOT IN ('needs_review','failed')
+                   WHERE w.retry_of_job_id=? AND j.status NOT IN ('needs_review','stopped')
                    ORDER BY j.created_at DESC LIMIT 1""", (jobid,)).fetchone()
         if existing:
             raise HTTPException(409, f"该任务已有重试任务 {existing['id']}（{existing['status']}），不会重复提交")
@@ -3774,11 +3783,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                             check_daily_video_quota(state)
                         if await dismiss_blocking_dialogs(page):
                             state = await read_state(page)
-                        if state["failed"] and preserve_downloaded:
-                            raise ReviewNeeded("GENERATION_FAILED", "豆包页面明确显示生成失败")
                         if state["failed"]:
-                            emit(jobid, "failed", "豆包页面明确显示生成失败", code="GENERATION_FAILED")
-                            return
+                            raise ReviewNeeded("GENERATION_FAILED", "豆包页面明确显示生成失败")
                         if state["awaitingConfirm"]:
                             # 刚打开持久化会话时消息列表尚未水合，最后一条仍是历史的
                             # “确认后开始生成”文案；不能在加载宽限期内据此判死。
@@ -3855,9 +3861,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             preserve_downloaded = item["status"] == "downloaded"
             if preserve_downloaded and not force_redownload:
                 return item
-            allowed = ("downloaded", "needs_review", "failed", MANUAL_WAIT, "confirming", "generating")
+            allowed = ("downloaded", "needs_review", "stopped", MANUAL_WAIT, "confirming", "generating")
             if item["status"] not in allowed:
-                raise HTTPException(409, "仅需复查、失败或待人工发送的任务可以关联/召回")
+                raise HTTPException(409, "当前任务状态不支持关联原结果")
             prepared = prepared_pages.get(jobid)
             reusable = prepared is not None and not prepared.is_closed()
             if prepared is not None and not reusable:
@@ -3919,57 +3925,68 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     async def takeover_task(jobid: str, x_api_key: Optional[str] = Header(None)):
         """Stop automation for one exact task while preserving its page and progress."""
         auth(x_api_key); ensure_schema()
-        item = detail(jobid)
-        if item["status"] not in (*ACTIVE, MANUAL_WAIT, "needs_review"):
-            raise HTTPException(409, "当前任务状态不支持人工接管")
-        if item["web"].get("operator_takeover"):
-            return item
-        previous_status = item["status"]
-        with db() as c:
-            c.execute(
-                "UPDATE video_web_jobs SET operator_takeover=1,takeover_status=? WHERE job_id=?",
-                (previous_status, jobid),
-            )
-            c.execute(
-                "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
-                (jobid, previous_status, "操作者已接管当前任务网页，自动化操作已暂停", ts()),
-            )
-        task = pending.get(jobid)
-        if task is not None and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            if pending.get(jobid) is task:
-                pending.pop(jobid, None)
-        if previous_status in ACTIVE:
-            emit(
-                jobid,
-                "needs_review",
-                "人工接管已暂停当前任务自动化；页面与原任务进度均已保留",
-                code="MANUAL_TAKEOVER",
-            )
-        return detail(jobid)
+        async with restart_locks.setdefault(jobid, asyncio.Lock()):
+            item = detail(jobid)
+            if item["web"].get("operator_takeover"):
+                return item
+            previous_status = item["status"]
+            idle_close = idle_close_tasks.pop(item.get("account_id"), None)
+            if idle_close is not None:
+                idle_close.cancel()
+            with db() as c:
+                c.execute(
+                    "UPDATE video_web_jobs SET operator_takeover=1,takeover_status=? WHERE job_id=?",
+                    (previous_status, jobid),
+                )
+                c.execute(
+                    "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
+                    (jobid, previous_status, "操作者已接管当前任务网页，自动化操作已暂停", ts()),
+                )
+            task = pending.get(jobid)
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                if pending.get(jobid) is task:
+                    pending.pop(jobid, None)
+            if previous_status in ACTIVE:
+                emit(
+                    jobid,
+                    "needs_review",
+                    "人工接管已暂停当前任务自动化；页面与原任务进度均已保留",
+                    code="MANUAL_TAKEOVER",
+                )
+            return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/resume-takeover", tags=["Chrome Extension"])
     async def resume_takeover(jobid: str, operator_action: OperatorAction = False,
                               x_api_key: Optional[str] = Header(None)):
-        """Resume every takeover by watching the bound page for the original result."""
+        """Release queued or completed jobs, or resume watching an existing result."""
         auth(x_api_key); ensure_schema()
-        item = detail(jobid)
-        if not item["web"].get("operator_takeover"):
-            raise HTTPException(409, "当前任务没有处于人工接管状态")
-        # 人工可能已在接管期间完成发送或确认。无论接管发生在哪个阶段，
-        # 都只复用原绑定页面等待原结果，不重置任务，也不重新提交生成请求。
-        await begin_recall(jobid, operator_action=operator_action)
-        with db() as c:
-            c.execute(
-                "UPDATE video_web_jobs SET operator_takeover=0 WHERE job_id=?",
-                (jobid,),
-            )
-            c.execute(
-                "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
-                (jobid, "generating", "人工接管已结束，恢复生成中并继续等待原结果", ts()),
-            )
-        return detail(jobid)
+        async with restart_locks.setdefault(jobid, asyncio.Lock()):
+            item = detail(jobid)
+            if not item["web"].get("operator_takeover"):
+                raise HTTPException(409, "当前任务没有处于人工接管状态")
+            status = item["status"]
+            if status in ("queued", "ready"):
+                message = "人工接管已结束，任务恢复原排队安排"
+            elif status == "downloaded":
+                message = "人工接管已结束，视频已下载"
+            else:
+                resumed = await begin_recall(jobid, operator_action=operator_action)
+                status = resumed["status"]
+                message = "人工接管已结束，恢复生成中并继续等待原结果"
+            with db() as c:
+                c.execute(
+                    "UPDATE video_web_jobs SET operator_takeover=0 WHERE job_id=?",
+                    (jobid,),
+                )
+                c.execute(
+                    "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
+                    (jobid, status, message, ts()),
+                )
+            if status in ("downloaded", "queued", "ready") and item.get("account_id"):
+                await release_account_slot(jobid, item["account_id"])
+            return detail(jobid)
 
     @app.post("/api/v1/videos/generations/{jobid}/download-result", tags=["Doubao Web Video"])
     async def download_result(jobid: str, confirm_review: bool = False, operator_action: OperatorAction = False,
@@ -4118,7 +4135,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             rows = c.execute(
                 "SELECT j.id FROM jobs j JOIN video_web_jobs w ON j.id=w.job_id "
                 "WHERE j.status='queued' "
-                "AND COALESCE(w.dispatch_revoked,0)=0 "
+                "AND COALESCE(w.operator_takeover,0)=0 AND COALESCE(w.dispatch_revoked,0)=0 "
                 "AND COALESCE(w.dispatched_at,'')!='' "
                 "AND COALESCE(w.next_retry_at,'') <= ? "
                 "ORDER BY j.created_at ASC, j.id ASC LIMIT 50",
@@ -4170,7 +4187,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         with db() as c:
             rows = c.execute(
                 "SELECT j.id FROM jobs j JOIN video_web_jobs w ON j.id=w.job_id "
-                "WHERE j.status='queued' AND COALESCE(w.dispatched_at,'')='' "
+                "WHERE j.status='queued' AND COALESCE(w.operator_takeover,0)=0 AND COALESCE(w.dispatched_at,'')='' "
                 "ORDER BY j.created_at ASC, j.id ASC"
             ).fetchall()
         released = 0
@@ -4355,7 +4372,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "SELECT j.id,j.account_id FROM jobs j "
                 "JOIN video_web_jobs w ON j.id=w.job_id "
                 "WHERE j.status='queued' "
-                "AND COALESCE(w.dispatch_revoked,0)=0 "
+                "AND COALESCE(w.operator_takeover,0)=0 AND COALESCE(w.dispatch_revoked,0)=0 "
                 "AND COALESCE(w.dispatched_at,'')!='' "
                 "ORDER BY j.created_at ASC"
             ).fetchall()
@@ -4414,6 +4431,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     # ---- 单入口接口（供外部系统集成，拉取式）----
     # 一个 multipart 请求带上所有图片与参数即可提交；之后轮询状态、下载视频。
+
+    def external_video_status(status: str) -> str:
+        # Existing H3 clients use failed + error_code to recognize an explicit stop.
+        return "failed" if status == "stopped" else status
 
     @app.post("/api/v1/videos", status_code=202, tags=["Doubao Web Video"])
     async def create_video_v1(
@@ -4481,7 +4502,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         except ValidationError as e:
             raise HTTPException(422, f"参数校验失败：{e.errors()[0].get('msg', '')}")
         item = create_generation(req)
-        return {"job_id": item["id"], "status": item["status"],
+        return {"job_id": item["id"], "status": external_video_status(item["status"]),
                 "account_id": item["account_id"], "submit_mode": item["web"].get("submit_mode", "auto"),
                 "status_url": f"/api/v1/videos/{item['id']}",
                 "video_url": f"/api/v1/videos/{item['id']}/video"}
@@ -4490,7 +4511,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     async def video_status_v1(job_id: str, x_api_key: Optional[str] = Header(default=None)):
         auth(x_api_key); ensure_schema()
         item = detail(job_id)
-        return {"job_id": job_id, "status": item["status"],
+        return {"job_id": job_id, "status": external_video_status(item["status"]),
                 "mode": item["web"].get("mode"), "ratio": item["web"].get("ratio"),
                 "duration": item["web"].get("duration"),
                 "submit_mode": item["web"].get("submit_mode", "auto"),

@@ -50,7 +50,7 @@ Content-Type: application/json
 
 该入口不限制任务当前状态；只要任务已有豆包会话页即可发送。重复发送可能再次触发生成或消耗额度，调用方必须让操作者明确确认。
 
-对 `needs_review` 或 `failed` 的未完成任务，可明确确认后重新生成：
+对 `needs_review` 或 `stopped` 的未完成任务，可明确确认后重新生成：
 
 ```http
 POST /api/v1/videos/generations/{job_id}/retry?confirm_retry=true
@@ -163,7 +163,7 @@ H3/外部系统 POST 建单（模式由本地设置）        → status=queued�
 同一 job_id 重新准备页面（旧会话/旧卡片/旧结果作废）→ status=awaiting_manual_send
 
 操作者判定这个任务不再尝试                        → POST /generations/{id}/mark-failed?confirm_failed=true
-→ status=failed（error_code=MANUAL_CONFIRMED_FAILED），H3 显示失败并停止等待
+→ status=stopped（error_code=MANUAL_CONFIRMED_FAILED），H3 显示失败并停止等待
 ```
 
 要点：
@@ -171,8 +171,8 @@ H3/外部系统 POST 建单（模式由本地设置）        → status=queued�
 - 默认新建任务先排队，开启“全局定时”后按间隔逐个自动执行。显式调用 `/dispatch`（“进入调度”）只放行，不会把 `manual` 任务改成 `auto`。为兼容旧 API 调用，调用方显式传 `submit_mode=manual` 时即使同时传 `auto_start=true` 仍先进入 `queued`。
 - 本地“异常自动换号”通过 `GET/PUT /api/settings/auto-switch-on-exception` 配置。开启后，执行任务首次遇到异常会保留原账号窗口，重新分配账号并按原参数自动执行。同一轮最多自动重跑一次，再次异常进入人工处理。
 - **重新发送沿用原任务 ID**：`/resend` 不会新建 job，旧的 `web_page_url`、`result_card_index` 和结果绑定会被清空，重新准备页面。之后 `/recall` 只认这次新页面，因此“关联下载以重新发送的网页为准”。同一天内重发复用已有额度占用，不重复占用。
-- **人工判定失败是最终裁决**：`/mark-failed` 把任务置为 `failed`、错误码 `MANUAL_CONFIRMED_FAILED`，并释放额度占用；H3 收到该错误码后显示失败、停止等待。判定后仍可 `/resend`，但 H3 需要手动召回才会恢复轮询。
-- `manual` 任务的 `needs_review` / 普通 `failed` 在 H3 侧映射为 `processing`（最长 7 天），等待本机操作者重新发送或关联下载；只有 `MANUAL_CONFIRMED_FAILED` 才按失败处理。自动任务仍按失败处理。H3 始终轮询原 `job_id`，最终从同一个任务取回视频。
+- **人工判定失败是最终裁决**：`/mark-failed` 把任务置为 `stopped`、错误码 `MANUAL_CONFIRMED_FAILED`，并释放额度占用；H3 收到该错误码后显示失败、停止等待。判定后仍可 `/resend`，但 H3 需要手动召回才会恢复轮询。
+- `manual` 任务的 `needs_review` 在 H3 侧映射为 `processing`（最长 7 天），等待本机操作者重新发送或关联下载；只有 `MANUAL_CONFIRMED_FAILED` 才按失败处理。自动任务仍按失败处理。H3 始终轮询原 `job_id`，最终从同一个任务取回视频。
 - 本地“正在处理队列上限”只统计机器正在执行的任务（`opening` 到 `downloading`）；`awaiting_manual_send` 与 `needs_review` 不占该名额，只占账号页面和额度。这样异常/人工任务积压不会阻塞后续自动任务。
 - 同一账号只有一个执行通道：后续任务必须等待当前任务释放账号占用后才能进入执行；不同账号仍可在全局“正在处理队列上限”内并行。
 - `/start` 完成后状态进入 `awaiting_manual_send`，`web_page_url` 可能还是首页或 `/chat/local_*`（因为还没发消息）。页面句柄保留在服务进程内，**请保持 Chrome 窗口和服务运行**；服务重启会把该状态转为 `needs_review`（错误码 `MANUAL_SEND_INTERRUPTED`）并保留额度占用。
@@ -246,8 +246,8 @@ POST /api/v1/videos/generations/{job_id}/recall
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/extension/tasks/resolve?binding_token=...` | 用标签页中的随机绑定令牌解析唯一任务，返回任务信息、最近事件、五个按钮状态及人工接管状态；未知令牌返回 404，不按 URL/标题猜测 |
-| POST | `/api/v1/videos/generations/{id}/takeover` | 人工接管当前任务；取消该任务的自动网页协程并保留页面和进度 |
-| POST | `/api/v1/videos/generations/{id}/resume-takeover` | 结束人工接管并统一恢复为 `generating`；复用原绑定页面等待原结果，不重新提交，完成后继续自动下载归档和回推 |
+| POST | `/api/v1/videos/generations/{id}/takeover` | 所有网页任务均可人工接管，保留原页面并暂停当前任务的自动操作 |
+| POST | `/api/v1/videos/generations/{id}/resume-takeover` | 结束接管。排队任务恢复原调度安排，已下载任务保留成片，其余任务回到 `generating` 并跟踪原会话结果 |
 
 五个流程按钮继续调用既有接口：`/dispatch` 或 `/prepare-manual`、`/send?confirm_send=true`、`/send-confirmation?confirm_send=true`、`/recall?force_redownload=true`、`/push-result`。扩展不维护第二套任务状态机。
 
@@ -280,7 +280,7 @@ queued → (auto) opening → configuring → uploading → submitting → gener
 queued → (manual) /start → opening → configuring → uploading → awaiting_manual_send
        → 人工在豆包网页发送并出片 → 操作者点“关联下载”(recall) → downloaded
        → 需要重来：/resend（同一 job_id，旧页面作废）→ opening → … → awaiting_manual_send
-       → 操作者判定失败：/mark-failed（MANUAL_CONFIRMED_FAILED）→ failed（H3 显示失败）
+       → 操作者判定失败：/mark-failed（MANUAL_CONFIRMED_FAILED）→ stopped（保留人工判定错误码）
 ```
 
 | 状态 | 含义 |
@@ -288,7 +288,9 @@ queued → (manual) /start → opening → configuring → uploading → awaitin
 | `awaiting_manual_send` | 页面已填好提示词和素材，等待操作者在豆包网页亲自点击发送 |
 | `downloaded` | 成功，视频已归档，可以下载 |
 | `needs_review` | 需人工处理（页面无法确认、额度/验证码/登录等），**不要自动重发** |
-| `failed` | 失败 |
+| `stopped` | 操作者已取消或判定结束 |
+
+本地任务详情返回上表状态。为兼容现有 H3 客户端，单入口 `/api/v1/videos` 及其轮询接口 `/api/v1/videos/{job_id}` 将人工停止映射为 `failed`，具体原因见 `error_code`。
 
 `queued` 同时承载“尚未人工放行”和“已放行、正在等名额/账号”两种等待原因；使用 `web.dispatched_at` 或队列状态接口区分。
 
@@ -417,6 +419,6 @@ print(result)
 
 ## 八、错误与失败处理
 
-- `needs_review` / `failed`：**不要自动重发**（可能已经消耗额度）。先查日志/事件，人工核对豆包网页后再处理。
+- `needs_review` / `stopped`：**不要自动重发**（可能已经消耗额度）。先查日志/事件，人工核对豆包网页后再处理。
 - 常见 `error_code`：`LOGIN_REQUIRED`（需登录）、`VERIFICATION_REQUIRED`（需验证码）、`ACCOUNT_LIMIT`（额度不足）、`SUBMISSION_UNCONFIRMED`（无法证明已提交）、`MODEL_NOT_FOUND`（模型不存在）、`WAIT_TIMEOUT`（生成超时）。
 - 幂等：相同的 `idempotency_key` 重复调用会返回已有任务，不会重复建单。

@@ -185,7 +185,7 @@ def test_account_is_allocated_only_when_job_enters_processing(tmp_path, monkeypa
         for job_id in (first["id"], second["id"]):
             for _ in range(400):
                 state = client.get(f"/api/v1/videos/generations/{job_id}").json()
-                if state["status"] in ("downloaded", "needs_review", "failed"):
+                if state["status"] in ("downloaded", "needs_review", "stopped"):
                     break
                 time.sleep(0.01)
             assert state["status"] == "downloaded", state

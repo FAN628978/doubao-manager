@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / 'data' / 'acceptance_reports'
-TERMINAL = {'downloaded', 'needs_review', 'failed'}
+TERMINAL = {'downloaded', 'needs_review', 'stopped'}
 
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')

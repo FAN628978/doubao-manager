@@ -66,7 +66,7 @@
 - 标签页通过后端生成的随机绑定令牌识别任务，不通过页面标题、URL 或账号名猜测；同账号多个标签页可绑定不同任务。
 - 在“额度清理”旁的下拉菜单点击“暂停使用”，可暂停当前任务绑定的账号。账号保留原有额度，直到在“账号管理”中点击“恢复使用”后才会重新参与调度。
 - 面板可折叠或关闭；关闭面板不会关闭标签页、浏览器或后台任务。页面刷新、扩展 Service Worker 重启或项目 Chrome 重启后会从持久化绑定恢复。
-- “人工接管当前任务”只暂停该任务的自动网页协程。同账号其他任务继续执行；无论在哪个阶段恢复，任务都会回到“生成中”，复用原绑定页面等待原结果，不会重新提交；出片后继续自动下载归档和回推。
+- 每个网页任务都可在管理台或已绑定的扩展面板点击“人工接管”。点击“恢复原任务流程”后，排队任务恢复原调度安排，已下载任务保留成片。其余任务复用原会话等待结果，出片后继续下载归档和回推。
 - 若设置了 `DOUBAO_LOCAL_API_KEY`，点击面板右上角齿轮，在扩展独立设置页填写同一个 Key。Key 只保存在扩展私有存储，由 Service Worker 添加到请求头，不会注入豆包网页 DOM。
 
 ### 便携版升级并保留登录状态
@@ -166,7 +166,7 @@ test-live.bat --job-id job_xxxxxxxxxxxx
 
 `GET /api/v1/videos/{job_id}` → 返回 `status`、`error_code`、`error_message`、`video_url` 等。
 
-状态机：`queued → opening → configuring → uploading → submitting → generating → confirming（豆包要求确认时）→ downloading → downloaded`。终态：`downloaded` 成功，`needs_review` / `failed` 失败（失败不要重发，需人工处理）。
+状态机：`queued → opening → configuring → uploading → submitting → generating → confirming（豆包要求确认时）→ downloading → downloaded`。生成出错进入 `needs_review`，保留原因供人工接管。主动取消或人工判定结束为 `stopped`，成功下载为 `downloaded`。
 
 ### ③ 回传视频
 
@@ -230,7 +230,7 @@ curl -o out.mp4 http://127.0.0.1:8765/api/v1/videos/job_xxx/video
 
 - 准备页面和 Chrome 窗口要一直开着；服务重启会把 `awaiting_manual_send` 转成 `needs_review`（`MANUAL_SEND_INTERRUPTED`）并释放额度预占。此时仍可点“重新发送”沿用原任务重来，不需要在 H3 另建任务；只有后续视频成功下载才扣费。
 - 同一天内的重新发送沿用它已有的额度占用，不会重复占用；跨天或额度已释放时才重新占用当天额度。
-- H3 侧对 manual 任务的 `needs_review` / 普通 `failed` 保持 `processing`（最长 7 天），等待本机操作者重新发送或关联下载；只有操作者明确“判定失败”（`MANUAL_CONFIRMED_FAILED`）时才显示失败并停止等待。自动任务仍按失败处理。
+- H3 侧对 manual 任务的 `needs_review` 保持 `processing`（最长 7 天），等待本机操作者重新发送或关联下载；只有操作者明确“判定失败”（`MANUAL_CONFIRMED_FAILED`）时才显示失败并停止等待。自动任务仍按失败处理。
 - 如果豆包还停在“确认生成”，点“关联下载”会得到 `CONFIRM_REQUIRED`；先在网页确认，再点一次。
 - 页面丢失或无法关联时，用“复查归档”手工导入 MP4；下载成功后额度会结算为已消耗。
 - 想恢复全自动，开启“全局定时”；后续 H3 任务先排队，到点逐个自动执行，成功归档后自动回推服务器。
@@ -268,7 +268,7 @@ Host lzg
 | POST | `/api/v1/videos/generations` | 创建网页生成任务 |
 | POST | `/api/v1/videos/generations/{id}/start` | 仅启动 `queued` 任务，重复执行返回 409 |
 | POST | `/api/v1/videos/generations/{id}/restart-auto` | 保留原任务并重新匹配可用账号；先结算原账号额度占用，再自动执行 |
-| POST | `/api/v1/videos/generations/{id}/retry?confirm_retry=true` | 复制 `needs_review` / `failed` 未完成任务的提示词、模式和素材，重新排队并选择剩余额度最大的空闲账号 |
+| POST | `/api/v1/videos/generations/{id}/retry?confirm_retry=true` | 复制 `needs_review` / `stopped` 未完成任务的提示词、模式和素材，重新排队并选择剩余额度最大的空闲账号 |
 | POST | `/api/v1/videos/generations/{id}/copy?confirm_copy=true` | 按服务器初始提交参数复制为新的 `queued` 任务，重新选择账号并继承原服务器回推信息 |
 | GET | `/api/v1/videos/generations/{id}` | 查询任务状态、生成参数、归档信息 |
 | GET | `/api/v1/videos/generations/{id}/events` | 查看状态事件与错误 |

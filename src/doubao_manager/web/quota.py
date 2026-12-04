@@ -9,6 +9,8 @@ from .config import (
     ACTIVE,
     DAILY_VIDEO_SECONDS,
     MANUAL_WAIT,
+    MANUAL_FAILED,
+    USER_CANCELED,
     TERMINAL,
 )
 from .utils import ts
@@ -94,7 +96,7 @@ def settle_quota(c: sqlite3.Connection, jobid: str, new_status: str,
                  prior_status: str = "", error_code: str = "") -> None:
     """结算任务额度：只有视频成功下载并写入 video_path 才转为已消费。
 
-    needs_review / failed 都只释放预占，不因网页可能已经提交而扣费；用户是否手动
+    needs_review / stopped 都只释放预占，不因网页可能已经提交而扣费；用户是否手动
     归档不参与额度结算。人工复查下载成功后状态进入 downloaded，届时才扣费。
     """
     if new_status not in TERMINAL:
@@ -125,7 +127,7 @@ def settle_quota(c: sqlite3.Connection, jobid: str, new_status: str,
                                  consumed_seconds = consumed_seconds + ?
                              WHERE account_id=? AND day=?""", (dur, dur, account_id, day))
             c.execute("UPDATE video_web_jobs SET quota_state='consumed' WHERE job_id=?", (jobid,))
-    elif new_status in ("needs_review", "failed") and state in ("", "reserved", "unknown"):
+    elif new_status in ("needs_review", "stopped") and state in ("", "reserved", "unknown"):
         c.execute("UPDATE account_quota SET reserved_seconds = MAX(0, reserved_seconds - ?) WHERE account_id=? AND day=?",
                   (dur, account_id, day))
         c.execute("UPDATE video_web_jobs SET quota_state='released' WHERE job_id=?", (jobid,))
@@ -168,6 +170,16 @@ def recover_interrupted_jobs(db, base_dir=None):
     base = Path(base_dir or os.getcwd())
     stamp = ts()
     with db() as c:
+        # Keep the original session and diagnostic details when migrating older failures.
+        legacy_failures = c.execute(
+            "SELECT j.id,w.error_code FROM jobs j LEFT JOIN video_web_jobs w ON w.job_id=j.id "
+            "WHERE j.status='failed'"
+        ).fetchall()
+        for row in legacy_failures:
+            status = "stopped" if row["error_code"] in (USER_CANCELED, MANUAL_FAILED) else "needs_review"
+            c.execute("UPDATE jobs SET status=? WHERE id=?", (status, row["id"]))
+            c.execute("UPDATE video_web_jobs SET phase=? WHERE job_id=?", (status, row["id"]))
+
         unfinished = c.execute(
             "SELECT j.id,j.status,j.video_path,w.submit_mode,w.result_push_url,"
             "w.result_push_token,w.result_pushed_at,w.delivery_state "
@@ -318,7 +330,7 @@ def recover_interrupted_jobs(db, base_dir=None):
         legacy_unfinished = c.execute(
             "SELECT j.id,j.status,w.error_code FROM jobs j "
             "JOIN video_web_jobs w ON w.job_id=j.id "
-            "WHERE j.status IN ('needs_review','failed') "
+            "WHERE j.status IN ('needs_review','stopped') "
             "AND COALESCE(w.quota_state,'') IN ('','reserved','unknown')"
         ).fetchall()
         for row in legacy_unfinished:

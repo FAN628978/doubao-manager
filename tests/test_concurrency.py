@@ -93,7 +93,7 @@ def test_cancel_running_job_stops_worker_and_releases_slots(tmp_path, monkeypatc
                 f"/api/v1/videos/generations/{jobid}/cancel?confirm_cancel=true"
             )
             assert canceled.status_code == 200, canceled.text
-            assert canceled.json()["status"] == "failed"
+            assert canceled.json()["status"] == "stopped"
             assert canceled.json()["web"]["error_code"] == "USER_CANCELED"
             assert jobid not in app.state.video_pending
             limit = (await client.get("/api/settings/processing-limit")).json()

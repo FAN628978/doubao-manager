@@ -193,7 +193,7 @@ def test_auto_restart_excludes_original_account_and_closes_its_window(
             state = client.get(
                 f"/api/v1/videos/generations/{jobid}"
             ).json()
-            if state["status"] in ("downloaded", "needs_review", "failed"):
+            if state["status"] in ("downloaded", "needs_review", "stopped"):
                 break
             time.sleep(0.02)
 
@@ -356,7 +356,7 @@ def test_copy_recreates_initial_server_submission_as_queued_job(tmp_path, monkey
         assert original.status_code == 202, original.text
         original_id = original.json()["id"]
         with application.db() as conn:
-            conn.execute("UPDATE jobs SET status='failed',error_message='运行失败' WHERE id=?", (original_id,))
+            conn.execute("UPDATE jobs SET status='stopped',error_message='运行失败' WHERE id=?", (original_id,))
             conn.execute(
                 "UPDATE video_web_jobs SET web_page_url='https://www.doubao.com/chat/old',"
                 "video_url='https://example.com/old.mp4',error_code='OLD_ERROR' WHERE job_id=?",
@@ -391,7 +391,7 @@ def test_copy_recreates_initial_server_submission_as_queued_job(tmp_path, monkey
             ).fetchone()
         assert stored["result_push_url"] == push_url
         assert stored["result_push_token"] == push_token
-        assert client.get(f"/api/v1/videos/generations/{original_id}").json()["status"] == "failed"
+        assert client.get(f"/api/v1/videos/generations/{original_id}").json()["status"] == "stopped"
 
         video_path = tmp_path / "videos" / "library" / "copied.mp4"
         video_path.parent.mkdir(parents=True, exist_ok=True)
@@ -521,7 +521,7 @@ def test_auto_submission_defaults_to_execution_and_pushes_result(tmp_path, monke
         state = created.json()
         for _ in range(100):
             state = client.get(f"/api/v1/videos/generations/{job_id}").json()
-            if state["status"] in ("downloaded", "needs_review", "failed"):
+            if state["status"] in ("downloaded", "needs_review", "stopped"):
                 break
             time.sleep(0.01)
 
@@ -570,7 +570,7 @@ def test_auto_submission_defaults_to_execution_and_pushes_result(tmp_path, monke
         assert started.status_code == 200, started.text
         for _ in range(600):
             copied_state = client.get(f"/api/v1/videos/generations/{copied_id}").json()
-            if copied_state["status"] in ("downloaded", "needs_review", "failed"):
+            if copied_state["status"] in ("downloaded", "needs_review", "stopped"):
                 break
             time.sleep(0.01)
 
