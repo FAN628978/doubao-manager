@@ -83,6 +83,11 @@ logger = logging.getLogger(__name__)
 OperatorAction = Annotated[bool, Header(alias="X-Operator-Action")]
 
 
+class BrowserWindowsFull(HTTPException):
+    def __init__(self):
+        super().__init__(409, "账号窗口已达并发上限，等待可复用的账号或窗口关闭")
+
+
 def session_binding(url: str) -> tuple[str, str]:
     """Return the persisted session URL and id for a recognizable Doubao chat URL."""
     value = (url or "").strip()
@@ -91,7 +96,7 @@ def session_binding(url: str) -> tuple[str, str]:
 
 
 def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloads_dir, serialize,
-                    close_browser=None, existing_browser=None):
+                    close_browser=None, existing_browser=None, browser_window_accounts=None):
     base = Path(base_dir).resolve()
     downloads = Path(downloads_dir).resolve()
     asset_dir = base / "data" / "web_assets"
@@ -136,6 +141,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     processing_job_ids: set[str] = set()
     active_confirmation_jobs: set[str] = set()
     processing_waiters: dict[str, tuple[str, str]] = {}
+    opening_windows: dict[str, str] = {}
     # Only machine-owned phases occupy a processing slot. Waiting for a human
     # (manual send / review) is already a terminal hand-off: keeping the slot
     # there would let three abnormal jobs block every new task indefinitely.
@@ -438,6 +444,25 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     def processing_slot_available() -> bool:
         limit = local_processing_limit()
         return limit == 0 or len(processing_job_ids) < limit
+
+    def reusable_windows_only(operator_action: bool) -> set[str] | None:
+        """At capacity a job may still use an existing account window."""
+        if operator_action or browser_window_accounts is None:
+            return None
+        limit = local_processing_limit()
+        if not limit:
+            return None
+        occupied = set(browser_window_accounts()) | set(opening_windows.values())
+        return occupied if len(occupied) >= limit else None
+
+    async def open_job_browser(key: str, account_id: str):
+        # Reserve before the first await, including time spent waiting for an
+        # account's closing context. Always return the reservation on cancellation.
+        opening_windows[key] = account_id
+        try:
+            return await browser(account_id)
+        finally:
+            opening_windows.pop(key, None)
 
     def check_action_capacity(jobid: str, operator_action: bool) -> None:
         """Check before a direct action moves a previous hand-off back to generating."""
@@ -1318,7 +1343,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         except ValueError:
             return 60.0
 
-    def defer_job(jobid: str, message: str, extra_seconds: float = 0.0) -> str:
+    def defer_job(jobid: str, message: str, extra_seconds: float = 0.0, *,
+                  window_wait: bool = False) -> str:
         """Put a job back into the auto-retry queue without needing a human click.
 
         ``dispatched_at`` is deliberately kept: the queue tick will pick the job up
@@ -1327,7 +1353,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         """
         next_at = (
             datetime.now(timezone.utc)
-            + timedelta(seconds=retry_delay_seconds() + extra_seconds)
+            + timedelta(seconds=queue_retry_interval_seconds() if window_wait
+                        else retry_delay_seconds() + extra_seconds)
         ).isoformat(timespec="seconds")
         now = ts()
         with db() as c:
@@ -1378,7 +1405,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 # 已拿到处理名额：这是“进入处理前”分配账号的唯一位置。
                 try:
                     if not req.account_id:
-                        req.account_id = allocate_account(jobid, req, avoid_account_id)
+                        reusable = reusable_windows_only(processing_limit_bypassed(jobid))
+                        req.account_id = allocate_account(jobid, reusable)
                         # Auto allocation must claim an idle account before binding
                         # it or reserving quota. Never queue behind a busy account.
                         if not await try_acquire_account_slot(jobid, req.account_id):
@@ -1398,6 +1426,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     defer_job(
                         jobid,
                         f"暂无可用账号（{exc.detail}），后台自动重试",
+                        window_wait=isinstance(exc, BrowserWindowsFull),
                     )
                     await release_processing_job(jobid)
                     return
@@ -1433,6 +1462,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     current = get_job(jobid)
                     if current["status"] == "queued" and current["account_id"] == req.account_id:
                         defer_job(jobid, "账号已暂停使用，等待恢复后重新调度")
+                    await release_processing_job(jobid)
+                    return
+                # Account ownership may have taken time. Recheck immediately before
+                # claiming the job and reserving its browser, without yielding between.
+                reusable = reusable_windows_only(processing_limit_bypassed(jobid))
+                if reusable is not None and req.account_id not in reusable:
+                    current = get_job(jobid)
+                    if current and current["status"] == "queued" and current["account_id"] == req.account_id:
+                        defer_job(jobid, "账号窗口已达并发上限，等待窗口关闭后自动重试", window_wait=True)
                     await release_processing_job(jobid)
                     return
                 # Claim the persisted state last. If another action changed the job
@@ -1472,7 +1510,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     heartbeat_loop(jobid, heartbeat_stop)
                 )
                 assets = resolve_assets(req)
-                ctx = await browser(req.account_id)
+                ctx = await open_job_browser(jobid, req.account_id)
                 target = downloads / "library" / safe(req.project_id) / safe(req.episode_id) / safe(req.shot_id or jobid) / (jobid + ".mp4")
 
                 async def status(s, msg):
@@ -1651,7 +1689,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 raise HTTPException(404, "确认语预设不存在")
         return {"ok": True, "id": preset_id}
 
-    def auto_select_account(jobid: str, excluded_account_id: str = "") -> str:
+    def auto_select_account(jobid: str, excluded_account_id: str = "",
+                            reusable_windows: set[str] | None = None) -> str:
         """Choose the idle account with the greatest remaining quota, even if insufficient."""
         with db() as c:
             rows = c.execute("SELECT * FROM accounts WHERE archived=0 ORDER BY created_at ASC").fetchall()
@@ -1672,15 +1711,17 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ))
             candidates = []
             for r in active_rows:
-                quota = quota_summary(c, r["id"])
-                remaining = quota["remaining_seconds"]
-                if (quota["manually_exhausted"] or r["id"] in busy
-                        or r["id"] == excluded_account_id):
+                if (r["id"] in busy or r["id"] == excluded_account_id
+                        or (reusable_windows is not None and r["id"] not in reusable_windows)):
                     continue
-                candidates.append((r["id"], remaining))
+                quota = quota_summary(c, r["id"])
+                if not quota["manually_exhausted"]:
+                    candidates.append((r["id"], quota["remaining_seconds"]))
         if candidates:
             candidates.sort(key=lambda item: -item[1])
             return candidates[0][0]
+        if reusable_windows is not None:
+            raise BrowserWindowsFull()
         if excluded_account_id:
             raise HTTPException(409, "本任务已排除原账号，暂无其他可用的空闲账号")
         raise HTTPException(409, "暂无可用账号，正在处理、等待人工复查、留有其他任务标签页或已手动清理额度的账号不参与自动分配")
@@ -1793,13 +1834,14 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (jobid, "queued", "已释放排队任务提前自动分配的账号和额度，等待空闲账号", ts()),
             )
 
-    def allocate_account(jobid: str, req: VideoRequest, avoid_account_id: str = "") -> str:
+    def allocate_account(jobid: str, reusable_windows: set[str] | None = None) -> str:
         """Pick an idle account; the worker claims it before reserving quota."""
         with db() as c:
             row = c.execute(
                 "SELECT excluded_account_id FROM video_web_jobs WHERE job_id=?", (jobid,),
             ).fetchone()
-        return auto_select_account(jobid, (row["excluded_account_id"] or "") if row else "")
+        return auto_select_account(jobid, (row["excluded_account_id"] or "") if row else "",
+                                   reusable_windows)
 
     # ---- 待处理任务的账号：建单不分配，进入处理前才分配 ----
 
@@ -2182,6 +2224,18 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (exclude_jobid, include_dispatched),
             ).fetchone()
         return dict(row) if row else None
+
+    def timer_has_window(task: dict) -> bool:
+        reusable = reusable_windows_only(False)
+        if reusable is None:
+            return True
+        if task["account_id"]:
+            return task["account_id"] in reusable
+        try:
+            allocate_account(task["id"], reusable)
+        except HTTPException:
+            return False
+        return True
 
     @app.get("/api/v1/extension/tasks/resolve", tags=["Chrome Extension"])
     async def resolve_extension_task(
@@ -3542,10 +3596,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if jobid in active_confirmation_jobs:
             raise HTTPException(409, "任务正在发送确认语")
         check_action_capacity(jobid, operator_action)
+        reusable_windows = reusable_windows_only(operator_action)
+        if reusable_windows is not None and account_id not in reusable_windows:
+            raise BrowserWindowsFull()
         active_confirmation_jobs.add(jobid)
         processing_job_ids.add(jobid)
         try:
-            ctx = await browser(account_id)
+            ctx = await open_job_browser(jobid, account_id)
             if reusable:
                 page = prepared
             key = url.split("?")[0] if url else ""
@@ -3724,7 +3781,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                          or (prepared is not None and not prepared.is_closed()))
             async with locks.setdefault(account_id, asyncio.Lock()):
                 async with browser_slot(jobid, operator_action=operator_action):
-                    ctx = await browser(account_id)
+                    ctx = await open_job_browser(token, account_id)
                     # 人工发送任务的页面可能还停在还没发消息的临时会话上；优先复用它，
                     # 这样用户在网页发送后 URL 已转成真实 /chat/<id> 时能一并记录下来。
                     if prepared is not None and not prepared.is_closed():
@@ -3846,6 +3903,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             else:
                 emit(jobid, "needs_review", str(e)[:350], code="RECALL_EXCEPTION")
         finally:
+            opening_windows.pop(token, None)
             release_recall(jobid, token)
             pending.pop(jobid, None)
             await release_account_slot_if_finished(jobid, account_id)
@@ -3900,13 +3958,18 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             else:
                 if not preserve_downloaded:
                     check_action_capacity(jobid, operator_action)
+                reusable_windows = reusable_windows_only(operator_action)
+                if reusable_windows is not None and account_id not in reusable_windows:
+                    raise BrowserWindowsFull()
                 token = claim_recall(jobid, preserve_downloaded=preserve_downloaded)
+                opening_windows[token] = account_id
                 if not preserve_downloaded:
                     processing_job_ids.add(jobid)
                 account_owners.setdefault(account_id, set()).add(jobid)
                 if not wait:
                     pending[jobid] = asyncio.create_task(
                         recall_worker(jobid, account_id, token, preserve_downloaded, operator_action))
+                    pending[jobid].add_done_callback(lambda _: opening_windows.pop(token, None))
                     return detail(jobid)
         if replacing:
             await asyncio.gather(task, return_exceptions=True)
@@ -4243,7 +4306,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         sync_processing_job_ids()
                         if processing_slot_available():
                             task = next_pending_task(include_dispatched=False)
-                            if task:
+                            if task and timer_has_window(task):
                                 await dispatch_selected_task(task, bypass_processing_limit=False)
                     delay = max(0, timer["deadline_ms"] / 1000 - time.time()) if timer["enabled"] else None
                 await asyncio.wait_for(timer_changed.wait(), timeout=delay)
@@ -4317,6 +4380,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     try:
                         # Reattach to the original result; recall never resubmits.
                         await begin_recall(jobid)
+                    except BrowserWindowsFull:
+                        continue  # Retry the original result watcher on the next watchdog tick.
                     except Exception:
                         logger.exception("Could not restore result watcher for %s", jobid)
                     else:

@@ -872,6 +872,74 @@ def _make_scheduling_db(tmp_path, names):
     return db, get_account, get_job
 
 
+@pytest.mark.parametrize(("bound", "resume"), [(True, "close"), (False, "raise"), (True, "unlimited")])
+def test_auto_window_cap_covers_launch_and_review(tmp_path, monkeypatch, bound, resume):
+    monkeypatch.setenv("DOUBAO_TEST_MODE", "1")
+    monkeypatch.setenv("DOUBAO_QUEUE_TICK_SECONDS", "1")
+    db, get_account, get_job = _make_scheduling_db(tmp_path, ["account_1", "account_2"])
+
+    async def run():
+        app = FastAPI()
+        windows = {"already_open"}
+        launches = []
+        finish_launch = asyncio.Event()
+
+        async def browser(account_id):
+            launches.append(account_id)
+            await finish_launch.wait()
+            windows.add(account_id)
+            return account_id
+
+        async def fail_for_review(*args, **kwargs):
+            raise web_api.ReviewNeeded("WAIT_TIMEOUT", "生成等待超时")
+
+        monkeypatch.setattr(web_api, "perform", fail_for_review)
+        web_api.mount_video_api(app, db=db, get_account=get_account, get_job=get_job,
+                                browser=browser, browser_window_accounts=lambda: windows,
+                                base_dir=tmp_path, downloads_dir=tmp_path / "videos", serialize=dict)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+            limit_url = "/api/settings/processing-limit"
+            (await client.put(limit_url, json={"processing_limit": 2})).raise_for_status()
+
+            async def submit(account):
+                response = await client.post("/api/v1/videos/generations", json={
+                    "account_id": account, "prompt": "自动执行", "submit_mode": "auto", "auto_start": True,
+                })
+                response.raise_for_status()
+                return response.json()["id"]
+
+            first = await submit("account_1")
+            while not launches:
+                await asyncio.sleep(0.01)
+            second = await submit("account_2" if bound else None)
+            await asyncio.sleep(0.05)
+            assert launches == ["account_1"]
+            assert get_job(second)["status"] == "queued"
+            finish_launch.set()
+            while get_job(first)["status"] != "needs_review":
+                await asyncio.sleep(0.01)
+            assert (await client.get(limit_url)).json()["active_processing"] == 0
+            assert len(windows) == 2
+            tick = asyncio.create_task(app.state.video_queue_tick())
+            try:
+                await asyncio.sleep(1.2)
+                assert launches == ["account_1"]
+                with db() as conn:
+                    assert conn.execute("SELECT attempt FROM video_web_jobs WHERE job_id=?", (second,)).fetchone()[0] == 0
+                if resume == "close":
+                    windows.remove("account_1")
+                else:
+                    (await client.put(limit_url, json={"processing_limit": 3 if resume == "raise" else 0})).raise_for_status()
+                while get_job(second)["status"] != "needs_review":
+                    await asyncio.sleep(0.02)
+                assert launches == ["account_1", "account_2"]
+            finally:
+                tick.cancel()
+                await asyncio.gather(tick, return_exceptions=True)
+
+    asyncio.run(asyncio.wait_for(run(), timeout=10))
+
+
 def test_reassigning_dispatched_job_releases_its_wait_for_the_old_account(tmp_path, monkeypatch):
     monkeypatch.setenv("DOUBAO_TEST_MODE", "1")
     monkeypatch.setenv("DOUBAO_MAX_CONCURRENT_ACCOUNTS", "0")
@@ -1469,6 +1537,7 @@ def test_stall_watchdog_respects_human_handoff_and_restores_result_watcher(
     async def run():
         app = FastAPI()
         browser_calls = []
+        windows = set()
 
         async def fake_browser(account_id):
             browser_calls.append(account_id)
@@ -1483,6 +1552,7 @@ def test_stall_watchdog_respects_human_handoff_and_restores_result_watcher(
             app, db=db, get_account=get_account, get_job=get_job,
             browser=fake_browser, base_dir=tmp_path,
             downloads_dir=tmp_path / 'videos', serialize=dict,
+            browser_window_accounts=lambda: windows,
         )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url='http://local'
@@ -1502,6 +1572,13 @@ def test_stall_watchdog_respects_human_handoff_and_restores_result_watcher(
                     (status, old, 'https://www.doubao.com/chat/original' if has_session else '',
                      int(manual_confirmation), int(takeover), jobid),
                 )
+            if status == 'generating' and has_session and not takeover:
+                (await client.put('/api/settings/processing-limit', json={'processing_limit': 1})).raise_for_status()
+                windows.add('review_account')
+                assert await app.state.video_stall_watchdog_once() == 0
+                assert get_job(jobid)['status'] == 'generating'
+                assert jobid not in app.state.video_pending
+                windows.clear()
             interrupted = await app.state.video_stall_watchdog_once()
             assert interrupted == int(expected == 'needs_review')
             current = (await client.get(f'/api/v1/videos/generations/{jobid}')).json()

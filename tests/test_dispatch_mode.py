@@ -96,7 +96,7 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(web_api, "perform", fake_perform)
     monkeypatch.setattr(web_api, "automatic_step_delay", lambda mode: asyncio.sleep(0))
 
-    def session(*, track_browser_close=False):
+    def session(*, track_browser_close=False, browser_window_accounts=None):
         """一个挂载 = 一个进程；用 with 才能拿到贯穿多次请求的持久事件循环。
 
         TestClient 不在上下文里时每个请求各用一个 portal，worker 任务会在请求结束
@@ -109,6 +109,7 @@ def bridge(tmp_path, monkeypatch):
             base_dir=tmp_path, downloads_dir=tmp_path / "videos",
             serialize=application.job_row,
             close_browser=fake_close_browser if track_browser_close else None,
+            browser_window_accounts=browser_window_accounts,
         )
         return TestClient(app_)
 
@@ -276,6 +277,41 @@ def test_dispatch_rejects_jobs_already_running(bridge):
     _wait_status(client, job["id"], set(web_api.ACTIVE))
     again = client.post(f"/api/v1/videos/generations/{job['id']}/dispatch")
     assert again.status_code == 409
+
+
+def test_timer_reuses_open_account_after_lowering_window_limit(bridge):
+    windows = {"account_2", "retained_window"}
+    with bridge["session"](browser_window_accounts=lambda: windows) as client:
+        with application.db() as conn:
+            conn.execute("INSERT INTO accounts(id,name,profile_dir,created_at,paused) "
+                         "VALUES('account_2','账号二','p2','2026-01-02',1)")
+        client.put("/api/settings/processing-limit", json={"processing_limit": 1}).raise_for_status()
+        queued = client.post("/api/v1/videos/generations", json={
+            "prompt": "定时复用账号窗口", "auto_start": False,
+        }).json()
+        timer_url = "/api/settings/next-task-timer"
+        initial = client.patch(timer_url, json={"enabled": True, "interval_seconds": 1}).json()
+        timer = client.portal.start_task_soon(client.app.state.video_next_task_timer)
+        try:
+            for _ in range(60):
+                if client.get(timer_url).json()["revision"] > initial["revision"]:
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("全局定时未触发")
+            waiting = client.get(f"/api/v1/videos/generations/{queued['id']}").json()
+            assert not waiting["web"]["dispatched_at"]
+            with application.db() as conn:
+                conn.execute("UPDATE accounts SET paused=0 WHERE id='account_2'")
+            job = _wait_status(client, queued["id"], set(web_api.ACTIVE))
+            assert job["account_id"] == "account_2"
+            manual = client.post("/api/v1/videos/generations", json={
+                "account_id": "account_1", "prompt": "显式手动放行", "auto_start": False,
+            }).json()
+            client.post(f"/api/v1/videos/generations/{manual['id']}/dispatch", headers=CLICK).raise_for_status()
+            assert _wait_status(client, manual["id"], set(web_api.ACTIVE))["account_id"] == "account_1"
+        finally:
+            timer.cancel()
 
 
 def test_shared_timer_dispatches_one_per_period_without_panels(bridge):

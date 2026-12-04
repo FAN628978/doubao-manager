@@ -487,6 +487,18 @@ def clear_data_directory(path: Path) -> dict:
 
 
 
+async def launch_account_context(account_id: str, **options) -> BrowserContext:
+    context = await playwright_runtime.chromium.launch_persistent_context(**options)
+    open_contexts[account_id] = context
+
+    def on_context_close(*_):
+        if open_contexts.get(account_id) is context:
+            open_contexts.pop(account_id, None)
+
+    context.on("close", on_context_close)
+    return context
+
+
 async def open_account_browser(account_id: str, *, focus_existing: bool = True) -> BrowserContext:
     global playwright_runtime
     if playwright_runtime is None:
@@ -543,7 +555,8 @@ async def open_account_browser(account_id: str, *, focus_existing: bool = True) 
                 if project_browser is not None
                 else {"channel": "chrome"}
             )
-            context = await playwright_runtime.chromium.launch_persistent_context(
+            launch = asyncio.create_task(launch_account_context(
+                account_id,
                 user_data_dir=str(profile_dir),
                 headless=False,
                 accept_downloads=True,
@@ -552,7 +565,18 @@ async def open_account_browser(account_id: str, *, focus_existing: bool = True) 
                 locale="zh-CN",
                 args=["--start-maximized", *extension_launch_args(APP_DIR)],
                 **browser_options,
-            )
+            ))
+            # Cancelling the Python wait does not abort a Chrome launch in the driver.
+            # Keep the account locked until the new context can be tracked and closed.
+            try:
+                context = await asyncio.shield(launch)
+            except asyncio.CancelledError:
+                try:
+                    context = await launch
+                    await context.close()
+                except Exception:
+                    logger.warning("取消启动后清理账号窗口失败 %s", account_id, exc_info=True)
+                raise
             title_script = account_title_script(sequence)
             await context.add_init_script(title_script)
             for existing_page in context.pages:
@@ -569,12 +593,6 @@ async def open_account_browser(account_id: str, *, focus_existing: bool = True) 
                 ) from exc
             raise HTTPException(status_code=500, detail=f"启动浏览器失败：{detail[:500]}") from exc
 
-        open_contexts[account_id] = context
-        # A user closing the window must not leave a dead context cached for the account.
-        def on_context_close(*_):
-            if open_contexts.get(account_id) is context:
-                open_contexts.pop(account_id, None)
-        context.on("close", on_context_close)
         try:
             page = context.pages[0] if context.pages else await context.new_page()
             await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
@@ -639,6 +657,8 @@ async def close_account_browser_context(account_id: str, *, read_context: Browse
             if read_context is not None:
                 logger.warning("读取完成但未能关闭账号窗口 %s", account_id, exc_info=True)
                 return
+            if open_contexts.get(account_id) is context:
+                raise
         if open_contexts.get(account_id) is context:
             open_contexts.pop(account_id)
 
@@ -646,6 +666,11 @@ async def close_account_browser_context(account_id: str, *, read_context: Browse
 def existing_account_browser_context(account_id: str) -> BrowserContext | None:
     """Return an already-open account context without launching Chrome."""
     return open_contexts.get(account_id)
+
+
+def browser_window_accounts() -> set[str]:
+    # The per-account lock covers both Chrome launch and the entire close operation.
+    return open_contexts.keys() | {aid for aid, lock in context_locks.items() if lock.locked()}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -1375,4 +1400,5 @@ mount_video_api(app, db=db, get_account=get_account, get_job=get_job,
     browser=open_account_browser, base_dir=BASE_DIR,
     downloads_dir=DOWNLOADS_DIR, serialize=job_row,
     close_browser=close_account_browser_context,
-    existing_browser=existing_account_browser_context)
+    existing_browser=existing_account_browser_context,
+    browser_window_accounts=browser_window_accounts)

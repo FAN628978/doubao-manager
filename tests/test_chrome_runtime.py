@@ -72,6 +72,61 @@ def test_account_navigation_error_retains_connected_window(monkeypatch):
     assert application.open_contexts["account_1"] is context
 
 
+def test_browser_window_count_tracks_cancellation_and_close_failure(tmp_path, monkeypatch):
+    import app as application
+
+    async def run():
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        context = SimpleNamespace(on=lambda *_: None, close=AsyncMock(side_effect=RuntimeError("busy")))
+
+        async def launch(**_):
+            started.set()
+            await finish.wait()
+            return context
+
+        monkeypatch.setattr(application, "playwright_runtime", SimpleNamespace(
+            chromium=SimpleNamespace(launch_persistent_context=launch)))
+        monkeypatch.setattr(application, "open_contexts", {})
+        monkeypatch.setattr(application, "context_locks", {})
+        monkeypatch.setattr(application, "get_account", lambda _: {"profile_dir": "profile"})
+        monkeypatch.setattr(application, "account_sequence", lambda _: 1)
+        monkeypatch.setattr(application, "portable_path", lambda _: tmp_path / "profile")
+        monkeypatch.setattr(application, "DOWNLOADS_DIR", tmp_path)
+        monkeypatch.setattr(application, "read_browser_zoom_percent", lambda _: 100)
+        monkeypatch.setattr(application, "resolve_project_chrome", lambda _: None)
+        task = asyncio.create_task(application.open_account_browser("account_1"))
+        await started.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert application.browser_window_accounts() == {"account_1"}
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(RuntimeError, match="busy"):
+            await application.close_account_browser_context("account_1")
+        assert application.browser_window_accounts() == {"account_1"}
+
+        close_started = asyncio.Event()
+        finish_close = asyncio.Event()
+
+        async def slow_close():
+            # The context's close callback can run before close() finishes.
+            application.open_contexts.pop("account_1")
+            close_started.set()
+            await finish_close.wait()
+
+        context.close = slow_close
+        closing = asyncio.create_task(application.close_account_browser_context("account_1"))
+        await close_started.wait()
+        assert application.browser_window_accounts() == {"account_1"}
+        finish_close.set()
+        await closing
+        assert not application.browser_window_accounts()
+
+    asyncio.run(asyncio.wait_for(run(), timeout=5))
+
+
 def test_startup_zoom_updates_only_doubao_in_the_last_used_profile(tmp_path):
     (tmp_path / "Local State").write_text('{"profile":{"last_used":"Profile 1"}}', encoding="utf-8")
     profile = tmp_path / "Profile 1"

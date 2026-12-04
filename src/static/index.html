@@ -155,7 +155,7 @@
     <section class="settings-section">
       <div class="settings-section-head"><div><span class="settings-index">03</span><strong>并发与额度</strong></div><p>控制同时处理数量和本地额度校验</p></div>
       <div class="task-setting-grid">
-        <div class="setting-card"><div class="setting-card-title"><label for="processingLimitSetting">正在处理队列上限</label></div><div class="setting-number"><input id="processingLimitSetting" type="number" min="0" step="1" value="0"><span>个任务</span></div><small>0 表示不限；任务结束或转入“异常待人工”后释放名额。</small></div>
+        <div class="setting-card"><div class="setting-card-title"><label for="processingLimitSetting">全局自动调度并发上限</label></div><div class="setting-number"><input id="processingLimitSetting" type="number" min="0" step="1" value="0"></div><small>同时限制处理中的任务数和账号窗口数。待复查窗口也占用窗口名额，关闭后自动继续。0 表示不限。</small></div>
         <div class="setting-card"><div class="setting-card-title">账号选择</div><div class="setting-switch-copy"><strong>选择剩余额度最大的账号</strong><span>不判断本地额度是否足够</span></div><small>自动选择可用账号中剩余额度最大的账号，额度为 0 也可执行；额度相同时按档案创建顺序选择。</small></div>
       </div>
     </section>
