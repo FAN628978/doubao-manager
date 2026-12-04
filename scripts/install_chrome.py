@@ -39,7 +39,10 @@ def main() -> int:
                 "version": browser_version(current),
             }
         else:
-            installed = install_project_chrome(PROJECT_ROOT, force=args.force)
+            installed = install_project_chrome(
+                PROJECT_ROOT, force=args.force,
+                progress=lambda message: print(message, file=sys.stderr, flush=True),
+            )
             result = {
                 "ok": True,
                 "installed": installed.installed,

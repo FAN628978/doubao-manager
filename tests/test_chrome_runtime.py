@@ -39,7 +39,7 @@ def chrome_archive() -> bytes:
     output = io.BytesIO()
     executable = "chrome.exe" if sys.platform == "win32" else "chrome"
     with zipfile.ZipFile(output, "w") as package:
-        package.writestr(f"chrome-test/{executable}", b"mock chrome")
+        package.writestr(f"chrome-test/{executable}", b"mock chrome" * 100_000)
     return output.getvalue()
 
 
@@ -93,7 +93,8 @@ def test_startup_zoom_updates_only_doubao_in_the_last_used_profile(tmp_path):
     assert not (tmp_path / "Default").exists()
 
 
-def test_install_and_reuse_project_chrome(tmp_path):
+@pytest.mark.parametrize("known_size", [True, False])
+def test_install_and_reuse_project_chrome(tmp_path, monkeypatch, known_size):
     target = chrome_platform()
     metadata_url = "https://metadata.test/stable.json"
     download_url = "https://downloads.test/chrome.zip"
@@ -104,17 +105,31 @@ def test_install_and_reuse_project_chrome(tmp_path):
     }).encode()
     archive = chrome_archive()
     calls = []
+    progress = []
+    ticks = iter(range(100))
+    monkeypatch.setattr("doubao_manager.chrome_runtime.time", SimpleNamespace(monotonic=ticks.__next__))
 
     def opener(request, timeout):
         calls.append((request.full_url, timeout))
-        return Response(metadata if request.full_url == metadata_url else archive)
+        response = Response(metadata if request.full_url == metadata_url else archive)
+        if not known_size:
+            response.headers.clear()
+        return response
 
     installed = install_project_chrome(
         tmp_path,
         metadata_url=metadata_url,
         opener=opener,
         version_probe=lambda _path: "123.0.1.2",
+        progress=progress.append,
     )
+    if known_size:
+        assert any("23%" in message and "0.3 MB / 1.1 MB" in message for message in progress)
+        assert "100%" in progress[-2]
+    else:
+        assert "Chrome 已下载 0.3 MB" in progress
+        assert progress[-2] == "Chrome 已下载 1.1 MB"
+    assert "解压" in progress[-1]
     assert installed.installed is True
     assert installed.executable.is_file()
     assert resolve_project_chrome(tmp_path) == installed.executable

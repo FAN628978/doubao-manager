@@ -222,26 +222,41 @@ def latest_stable_download(metadata: dict, target_platform: str) -> tuple[str, s
     return version, url
 
 
-def _download(url: str, destination: Path, opener: Callable) -> str:
+def _download_progress(downloaded: int, expected: int) -> str:
+    size = f"{downloaded / 1_000_000:.1f} MB"
+    if expected:
+        return (f"Chrome 下载进度 {downloaded * 100 // expected}%  "
+                f"{size} / {expected / 1_000_000:.1f} MB")
+    return f"Chrome 已下载 {size}"
+
+
+def _download(url: str, destination: Path, opener: Callable, progress: Callable[[str], None]) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "doubao-manager-chrome-installer/1"})
     digest = hashlib.sha256()
     downloaded = 0
     try:
         with opener(request, timeout=120) as response, destination.open("wb") as output:
             expected = int(response.headers.get("Content-Length") or 0)
+            progress(_download_progress(downloaded, expected))
+            last_report = time.monotonic()
             while True:
-                chunk = response.read(1024 * 1024)
+                chunk = response.read(256 * 1024)
                 if not chunk:
                     break
                 output.write(chunk)
                 digest.update(chunk)
                 downloaded += len(chunk)
+                now = time.monotonic()
+                if now - last_report >= 1 and (not expected or downloaded < expected):
+                    progress(_download_progress(downloaded, expected))
+                    last_report = now
     except Exception as exc:
         raise ChromeInstallError(f"下载项目 Chrome 失败：{exc}") from exc
     if downloaded == 0:
         raise ChromeInstallError("下载项目 Chrome 失败：服务器返回了空文件")
     if expected and downloaded != expected:
         raise ChromeInstallError(f"项目 Chrome 下载不完整：应为 {expected} 字节，实际 {downloaded} 字节")
+    progress(_download_progress(downloaded, expected))
     return digest.hexdigest()
 
 
@@ -270,9 +285,11 @@ def install_project_chrome(
     metadata_url: str = CHROME_METADATA_URL,
     opener: Callable = urllib.request.urlopen,
     version_probe: Callable[[Path], str] = browser_version,
+    progress: Callable[[str], None] = lambda _message: None,
 ) -> ChromeInstallation:
     root = Path(project_root).resolve()
     target_platform = chrome_platform()
+    progress("正在查询 Chrome 稳定版…")
     metadata = _read_json(metadata_url, opener)
     version, download_url = latest_stable_download(metadata, target_platform)
     current = resolve_project_chrome(root)
@@ -298,8 +315,10 @@ def install_project_chrome(
     archive = work / "chrome.zip"
     extracted = work / "unpacked"
     try:
-        sha256 = _download(download_url, archive, opener)
+        progress(f"正在连接下载服务器，准备下载 Chrome {version}…")
+        sha256 = _download(download_url, archive, opener, progress)
         extracted.mkdir()
+        progress("下载完成，正在校验并解压 Chrome…")
         _safe_extract(archive, extracted)
         executable = next(extracted.glob(f"**/{_executable_name()}"), None)
         if executable is None or not executable.is_file():
