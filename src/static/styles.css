@@ -312,6 +312,19 @@
     .account-name-line{display:flex;align-items:center;gap:6px}
     .account-name-line .pill{padding:2px 5px;flex-shrink:0}
     .account-bulk-bar{padding:8px 18px;border-bottom:1px solid var(--line);font-size:11px;color:var(--muted)}
+    .account-filters{position:relative}
+    .account-filters summary{cursor:pointer;list-style:none}
+    .account-filters summary::-webkit-details-marker{display:none}
+    .account-filters summary:focus-visible{outline:2px solid var(--accent)}
+    .account-filters:has(input:checked) summary{color:var(--accent)}
+    .account-filters[open] summary [aria-hidden]{transform:rotate(180deg)}
+    .account-filter-menu{position:absolute;z-index:3;top:calc(100% + 4px);right:0;margin:0;min-width:170px;padding:6px;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--shadow)}
+    .account-filter-menu label{display:flex;align-items:center;gap:8px;padding:7px;border-radius:6px;cursor:pointer;font-size:12px}
+    .account-filter-menu label:hover{background:#222833}
+    .account-filter-menu input{margin:0;accent-color:var(--accent)}
+    .account-filter-menu label span{margin-left:auto;color:var(--muted)}
+    .account-filter-menu button{margin:5px 7px}
+    @media(max-width:650px){.account-filter-menu{left:0;right:auto}}
     #accountBatchResult{overflow-wrap:anywhere;max-height:5em;overflow:auto}
     .account-scroll{max-height:max(240px,calc(100dvh - 300px));overflow:auto}
     .account-scroll th{position:sticky;top:0;z-index:1;background:var(--panel)}

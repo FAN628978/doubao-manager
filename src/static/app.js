@@ -16,8 +16,6 @@
   state.settingAutoSwitchOnException=false;
   state.selectedAccountIds=new Set();
   state.accountBatch=null;
-  state.showDuplicateAccounts=false;
-  state.showMultiBindingAccounts=false;
   const viewNames = {overview:'工作概览',accounts:'账号管理',jobs:'分镜任务',integration:'API 接入'};
   const statusLabels = {queued:['排队中','yellow'],ready:['待人工提交','blue'],opening:['打开页面','blue'],configuring:['配置参数','blue'],uploading:['上传素材','blue'],downloading:['下载视频','blue'],submitting:['提交中','blue'],confirming:['发送确认语','blue'],generating:['生成中','blue'],awaiting_manual_send:['待人工发送','yellow'],needs_review:['需人工处理','red'],downloaded:['已归档','green'],stopped:['已停止','gray']};
   const $ = (id) => document.getElementById(id);
@@ -369,16 +367,24 @@
   function renderCurrent(options={}){renderOverview();renderAccounts();renderJobs(options);}
   function jobAccountOrder(accountId){const account=state.accounts.find(item=>item.id===accountId);return account&&Number(account.sequence)?String(Number(account.sequence)).padStart(2,'0'):'—';}
   function renderOverview(){const jobs=state.jobs.slice(0,5);$('overviewJobs').innerHTML=jobs.length?`<div class="mini-list">${jobs.map(j=>{const label=[j.project_id,j.episode_id,j.shot_id].filter(Boolean).join(' / ')||j.id;return `<div class="mini-row"><div class="avatar">${esc(jobAccountOrder(j.account_id))}</div><div class="mini-info"><strong>${esc(label)}</strong><span>${esc((j.prompt||'').slice(0,65))}${(j.prompt||'').length>65?'…':''}</span></div>${statusPill(j.status)}</div>`}).join('')}</div>`:`<div class="empty"><div class="empty-icon">▤</div>还没有任务。创建一个分镜任务开始使用。</div>`;}
-  function toggleDuplicateAccounts(){
+  const accountFilters=$('accountFilters');
+  const filterInputs=Array.from(accountFilters.querySelectorAll('input'));
+  function clearAccountFilters(){
     clearPendingButtonInteraction();
-    state.showDuplicateAccounts=!state.showDuplicateAccounts;
+    filterInputs.forEach(input=>input.checked=false);
     renderAccounts();
+    accountFilters.querySelector('summary').focus();
   }
-  function toggleMultiBindingAccounts(){
-    clearPendingButtonInteraction();
-    state.showMultiBindingAccounts=!state.showMultiBindingAccounts;
-    renderAccounts();
-  }
+  document.addEventListener('click',event=>{
+    if(accountFilters.open&&!accountFilters.contains(event.target))accountFilters.open=false;
+  });
+  accountFilters.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&accountFilters.open){
+      event.stopPropagation();
+      accountFilters.open=false;
+      accountFilters.querySelector('summary').focus();
+    }
+  });
   const readingMethods = new Set();
   function selectAccount(input){
     if(input.checked)state.selectedAccountIds.add(input.value);
@@ -488,21 +494,22 @@
       if(id)doubaoIdCounts.set(id,(doubaoIdCounts.get(id)||0)+1);
     }
     const duplicateIds=new Set(state.accounts.filter(a=>doubaoIdCounts.get(doubaoId(a))>1).map(a=>a.id));
-    const duplicateFilter=$('accountDuplicateFilter');
-    duplicateFilter.textContent=`只看重复豆包号（${duplicateIds.size}）`;
-    duplicateFilter.setAttribute('aria-pressed',String(state.showDuplicateAccounts));
-    duplicateFilter.classList.toggle('primary',state.showDuplicateAccounts);
-    const multiBindingIds=new Set(state.accounts.filter(a=>
-      new Set(a.login_bindings?.map(b=>b.method)).size>=2
-    ).map(a=>a.id));
-    const multiBindingFilter=$('accountMultiBindingFilter');
-    multiBindingFilter.textContent=`只看多绑定（${multiBindingIds.size}）`;
-    multiBindingFilter.setAttribute('aria-pressed',String(state.showMultiBindingAccounts));
-    multiBindingFilter.classList.toggle('primary',state.showMultiBindingAccounts);
-
+    const matches={
+      unread:a=>!doubaoId(a)||!Array.isArray(a.login_bindings)||a.login_bindings.some(b=>!b.value),
+      duplicate:a=>duplicateIds.has(a.id),
+      multi:a=>new Set(a.login_bindings?.map(b=>b.method)).size>=2,
+      paused:a=>Boolean(a.paused),
+    };
+    const activeFilters=filterInputs.filter(input=>input.checked);
+    for(const input of filterInputs){
+      const count=state.accounts.filter(matches[input.value]).length;
+      input.parentElement.querySelector('span').textContent=`（${count}）`;
+    }
+    $('accountFilterTitle').textContent=activeFilters.length?`筛选（${activeFilters.length}）`:'筛选';
+    accountFilters.querySelector('button').disabled=!activeFilters.length;
     const list=state.accounts.filter(a=>
-      (!state.showMultiBindingAccounts||multiBindingIds.has(a.id))&&
-      (!state.showDuplicateAccounts||duplicateIds.has(a.id))&&`${a.name} ${a.note} ${a.doubao_id||''} ${a.id}`.toLowerCase().includes(q)
+      activeFilters.every(input=>matches[input.value](a))&&
+      `${a.name} ${a.note} ${a.doubao_id||''} ${a.id}`.toLowerCase().includes(q)
     );
     const visibleIds=new Set(list.map(a=>a.id));
     for(const id of state.selectedAccountIds){
@@ -510,9 +517,7 @@
     }
     $('accountCountLabel').textContent=`${state.accounts.length} 个档案 · 显示 ${list.length} 个`;
     if($('accountQuotaTotal'))$('accountQuotaTotal').textContent=quotaDuration(state.accounts.reduce((sum,a)=>sum+(Number(a.quota?.remaining_seconds)||0),0));
-    const emptyMessage=state.showMultiBindingAccounts?'当前筛选范围内没有多绑定账号。':state.showDuplicateAccounts
-      ?(duplicateIds.size?'没有匹配的重复豆包号。':'没有发现重复豆包号。')
-      :'没有匹配的账号档案。点击“添加账号档案”创建。';
+    const emptyMessage=activeFilters.length||q?'没有符合当前筛选条件的账号。':'还没有账号档案。点击“添加账号档案”创建。';
     $('accountsTable').innerHTML=list.length?list.map(a=>`<tr>
       <td class="select-col"><input type="checkbox" class="account-check" value="${esc(a.id)}" aria-label="选择账号 ${esc(a.name)}" onchange="selectAccount(this)" ${state.selectedAccountIds.has(a.id)?'checked':''}></td>
       <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
@@ -523,7 +528,7 @@
       <td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td>
     </tr>`).join(''):`<tr><td colspan="8"><div class="empty"><div class="empty-icon">◎</div>${emptyMessage}</div></td></tr>`;
     const busy=Boolean(state.accountBatch);
-    const unread=list.filter(a=>!a.doubao_id||!Array.isArray(a.login_bindings)||a.login_bindings.some(b=>!b.value));
+    const unread=list.filter(matches.unread);
     const selectUnread=$('accountSelectUnread');
     selectUnread.disabled=busy||!unread.length;
     selectUnread.onclick=()=>{
@@ -532,8 +537,7 @@
       renderAccounts();
     };
     $('accountSearch').disabled=busy;
-    duplicateFilter.disabled=busy;
-    multiBindingFilter.disabled=busy;
+    accountFilters.querySelector('fieldset').disabled=busy;
     if(busy)$('accountsTable').querySelectorAll('input,button').forEach(el=>el.disabled=true);
     syncAccountSelection();
   }

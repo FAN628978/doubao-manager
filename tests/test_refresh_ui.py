@@ -1624,6 +1624,17 @@ def test_select_unread_accounts_within_search():
                 assert await page.locator("#accountBatchRun").is_enabled()
                 await page.fill("#accountSearch", "组 A2")
                 assert await select_unread.is_disabled()
+                await page.fill("#accountSearch", "组 A")
+                filters = page.locator("#accountFilters")
+                unread = filters.get_by_role("checkbox", name="未读取 （4）")
+                assert not await unread.is_visible()
+                await filters.locator("summary").click()
+                await unread.check()
+                assert await page.locator(".account-check").evaluate_all("els => els.map(el => el.value)") == ["a", "e", "f"]
+                await filters.get_by_role("button", name="清空筛选").click()
+                assert await page.locator(".account-check").count() == 5
+                await page.keyboard.press("Escape")
+                assert not await unread.is_visible()
             finally:
                 await browser.close()
 
@@ -1647,14 +1658,17 @@ def test_multi_binding_filter_combines_with_search_and_duplicate_ids():
             try:
                 page = await _open_page(browser, server)
                 await page.get_by_role("button", name="账号管理").click()
-                multi = page.get_by_role("button", name="只看多绑定（2）")
+                summary = page.locator("#accountFilters summary")
+                await summary.click()
+                multi = page.get_by_role("checkbox", name="多绑定账号 （2）")
                 await multi.click()
                 rows = page.locator("#accountsTable .account-check")
                 assert await rows.evaluate_all("els => els.map(el => el.value)") == ["a", "c"]
                 await page.fill("#accountSearch", "unique")
                 assert await rows.input_value() == "c"
-                await page.click("#accountDuplicateFilter")
-                assert await page.get_by_text("当前筛选范围内没有多绑定账号。").is_visible()
+                await page.get_by_role("checkbox", name="重复豆包号 （2）").check()
+                assert await page.get_by_text("没有符合当前筛选条件的账号。").is_visible()
+                assert "筛选（2）" in await summary.inner_text()
                 await page.fill("#accountSearch", "")
                 assert await rows.input_value() == "a"
                 await multi.click()
@@ -1682,10 +1696,12 @@ def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh(
             try:
                 page = await _open_page(browser, server)
                 await page.get_by_role("button", name="账号管理").click()
-                duplicate_filter = page.locator("#accountDuplicateFilter")
+                summary = page.locator("#accountFilters summary")
+                duplicate_filter = page.get_by_role("checkbox", name="重复豆包号", exact=False)
                 table = page.locator("#accountsTable")
                 marks = table.get_by_text("豆包号重复", exact=True)
-                await page.get_by_role("button", name="只看重复豆包号（2）", exact=True).wait_for()
+                await summary.click()
+                await page.get_by_role("checkbox", name="重复豆包号 （2）", exact=True).wait_for()
                 assert await marks.count() == 2
 
                 await page.fill("#accountSearch", "account_01")
@@ -1694,18 +1710,24 @@ def test_account_duplicate_filter_checks_all_profiles_and_updates_after_refresh(
                 assert await marks.count() == 2
 
                 await duplicate_filter.click()
-                assert await duplicate_filter.get_attribute("aria-pressed") == "true"
+                assert await duplicate_filter.is_checked()
                 assert await table.locator("tr").count() == 2
                 assert await marks.count() == 2
                 assert await table.get_by_text("已暂停", exact=True).count() == 1
+                paused_filter = page.get_by_role("checkbox", name="暂停使用 （1）")
+                await paused_filter.check()
+                assert await table.locator(".account-check").input_value() == "account_21"
+                await paused_filter.uncheck()
 
                 server.accounts[-1]["doubao_id"] = "user_789"
                 await page.locator("#view-accounts").get_by_role("button", name="刷新").click()
-                await table.get_by_text("没有发现重复豆包号。").wait_for()
-                assert await duplicate_filter.inner_text() == "只看重复豆包号（0）"
+                await table.get_by_text("没有符合当前筛选条件的账号。").wait_for()
+                assert not await duplicate_filter.is_visible()
+                await summary.click()
+                assert await page.get_by_role("checkbox", name="重复豆包号 （0）").is_checked()
 
                 await duplicate_filter.click()
-                assert await duplicate_filter.get_attribute("aria-pressed") == "false"
+                assert not await duplicate_filter.is_checked()
                 assert await table.locator("tr").count() == 21
             finally:
                 await browser.close()
