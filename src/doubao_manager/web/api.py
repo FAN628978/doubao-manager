@@ -24,6 +24,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 
+from ..hub_control import allow_auto_return, allowed_callback, inherit_callback
 from .automation import *
 from .config import (
     ACTIVE,
@@ -1199,10 +1200,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if not push or not push["result_push_url"] or not push["result_push_token"]:
             return False
 
-        parsed = urlparse(push["result_push_url"])
-        if parsed.scheme not in ("http", "https") or parsed.hostname not in (
-            "127.0.0.1", "localhost", "::1"
-        ):
+        if not allowed_callback(base, jobid, push["result_push_url"], push["result_push_token"]):
             return False
 
         attempt = int(push["delivery_attempts"] or 0) + 1
@@ -1222,7 +1220,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     headers={"X-Doubao-Push-Token": push["result_push_token"]},
                     data={"status": "canceled", "error_code": USER_CANCELED},
                 )
-            if response.is_error:
+            if not response.is_success:
                 raise RuntimeError(
                     f"H3 返回 HTTP {response.status_code}：{response.text[:300]}"
                 )
@@ -1267,7 +1265,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             with db() as c:
                 push = c.execute(
                     "SELECT submit_mode,result_push_url,result_push_token,"
-                    "result_pushed_at,delivery_state FROM video_web_jobs "
+                    "result_pushed_at,delivery_state,idempotency_key FROM video_web_jobs "
                     "WHERE job_id=?",
                     (jobid,),
                 ).fetchone()
@@ -1285,6 +1283,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         "delivery_error='',delivery_next_retry_at='' WHERE job_id=?",
                         (jobid,),
                     )
+                elif configured and not allow_auto_return(base, jobid, push["idempotency_key"], push["result_push_url"], push["result_push_token"]):
+                    c.execute("UPDATE video_web_jobs SET delivery_state='held' WHERE job_id=?", (jobid,))
                 elif configured and (push["submit_mode"] or "auto") == "auto":
                     c.execute(
                         "UPDATE video_web_jobs SET delivery_state='pending',"
@@ -3002,7 +3002,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         req.account_id = None
         req.idempotency_key = None
         req.auto_start = False
-        return create_generation(req, avoid_account_id=original_account_id)
+        child = create_generation(req, avoid_account_id=original_account_id)
+        inherit_callback(base,jobid,child["id"],req.result_push_url,req.result_push_token)
+        return child
 
     @app.post("/api/v1/videos/generations/{jobid}/retry", status_code=202,
               tags=["Doubao Web Video"])
@@ -3029,8 +3031,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         req.auto_start = True
         base_name = (req.task_name or original.get("task_name") or jobid).strip()
         req.task_name = (base_name + " · 重试")[:160]
-        return create_generation(req, retry_of_job_id=jobid,
-                                 avoid_account_id=previous_account_id, operator_action=operator_action)
+        child = create_generation(req, retry_of_job_id=jobid,
+                                  avoid_account_id=previous_account_id, operator_action=operator_action)
+        inherit_callback(base,jobid,child["id"],req.result_push_url,req.result_push_token)
+        return child
 
     @app.post("/api/v1/videos/generations/from-job/{jobid}",status_code=202,tags=["Doubao Web Video"])
     async def from_job(jobid: str, submit_mode: str = "auto", operator_action: OperatorAction = False,
@@ -4076,11 +4080,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if not push or not push["result_push_url"] or not push["result_push_token"]:
             raise HTTPException(409, "该任务不是由支持回推的 H3 服务提交，无法推送")
 
-        parsed = urlparse(push["result_push_url"])
-        if parsed.scheme not in ("http", "https") or parsed.hostname not in (
-            "127.0.0.1", "localhost", "::1"
-        ):
-            raise HTTPException(422, "H3 回推地址必须通过本机 SSH 转发端口访问")
+        if not allowed_callback(base, jobid, push["result_push_url"], push["result_push_token"]):
+            raise HTTPException(422, "回传地址与该任务获授权的 MyH3 地址不匹配")
         video_path = resolved_path(row["video_path"], base)
         if not video_path.is_file():
             raise HTTPException(404, "本地归档视频不存在，请重新下载")
@@ -4104,7 +4105,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         data={"duration": str(push["duration"] or "")},
                         files={"file": (video_path.name, video, "video/mp4")},
                     )
-            if response.is_error:
+            if not response.is_success:
                 try:
                     payload = response.json()
                     detail_msg = (

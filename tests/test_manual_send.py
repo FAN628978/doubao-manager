@@ -441,7 +441,7 @@ def test_cancel_task_pushes_canceled_status_to_h3(tmp_path, monkeypatch):
     captured = {}
 
     class FakeResponse:
-        is_error = False
+        is_success = True
 
     class FakeClient:
         def __init__(self, **_kwargs):

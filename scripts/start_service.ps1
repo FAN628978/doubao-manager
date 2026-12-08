@@ -1,12 +1,18 @@
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Split-Path $PSScriptRoot -Parent)
-$port = 8765
-$managerUrl = "http://127.0.0.1:$port"
+$port = if ($env:DOUBAO_PORT) { [int]$env:DOUBAO_PORT } else { 8765 }
+$bindAddress = if ($env:DOUBAO_HOST) { $env:DOUBAO_HOST } else { '127.0.0.1' }
+if ([Uri]::CheckHostName($bindAddress) -eq [UriHostNameType]::Unknown) { throw 'Invalid DOUBAO_HOST' }
+if ($port -lt 1 -or $port -gt 65535) { throw 'Invalid DOUBAO_PORT' }
+$browseHost = switch ($bindAddress) { '0.0.0.0' {'127.0.0.1'} '::' {'::1'} default {$bindAddress} }
+$managerUrl = [UriBuilder]::new('http',$browseHost,$port).Uri.AbsoluteUri.TrimEnd('/')
+$boundAddresses = [Net.Dns]::GetHostAddresses($bindAddress) | ForEach-Object { "LocalAddress = '$($_.IPAddressToString)'" }
+$boundFilter = ($boundAddresses -join ' OR ')
 $python = Join-Path (Get-Location) '.venv\Scripts\python.exe'
 $listenerQuery = @{
     Namespace = 'root/StandardCimv2'
     ClassName = 'MSFT_NetTCPConnection'
-    Filter = "LocalPort = $port AND State = 2 AND (LocalAddress = '127.0.0.1' OR LocalAddress = '0.0.0.0' OR LocalAddress = '::')"
+    Filter = "LocalPort = $port AND State = 2 AND ($boundFilter)"
 }
 
 function Stop-PreviousService($ownerId) {
@@ -16,7 +22,7 @@ function Stop-PreviousService($ownerId) {
     $process = Get-CimInstance Win32_Process -Filter "ProcessId = $ownerId"
     if (!$process -or $service.HasExited) { return }
     $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.ParentProcessId)"
-    $localUvicorn = $process.CommandLine -match '\s-m\s+uvicorn\s+app:app\s+--app-dir\s+src\s+--host\s+127\.0\.0\.1\s+--port\s+\d+\s*$' -and
+    $localUvicorn = $process.CommandLine -match '\s-m\s+uvicorn\s+app:app\s+--app-dir\s+src\s+--host\s+\S+\s+--port\s+\d+\s*$' -and
         $python -in ($process.ExecutablePath, $parent.ExecutablePath)
     if (!$localUvicorn) {
         # An older checkout or portable release may use a different interpreter.
@@ -65,7 +71,7 @@ try {
 
         & .\setup.bat --startup
         if ($LASTEXITCODE -ne 0) { throw 'Environment setup failed.' }
-        $server = Start-Process -FilePath $python -ArgumentList "-m uvicorn app:app --app-dir src --host 127.0.0.1 --port $port" -NoNewWindow -PassThru
+        $server = Start-Process -FilePath $python -ArgumentList "-m uvicorn app:app --app-dir src --host $bindAddress --port $port" -NoNewWindow -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
         while (!$server.HasExited) {
             $bound = Get-CimInstance @listenerQuery

@@ -316,7 +316,7 @@ def test_copy_recreates_initial_server_submission_as_queued_job(tmp_path, monkey
     captured_push = {}
 
     class FakeResponse:
-        is_error = False
+        is_success = True
 
     class FakeClient:
         def __init__(self, **_kwargs):
@@ -455,7 +455,7 @@ def test_auto_submission_defaults_to_execution_and_pushes_result(tmp_path, monke
 
     class FakeResponse:
         def __init__(self, is_error=False):
-            self.is_error = is_error
+            self.is_success = not is_error
             self.status_code = 503 if is_error else 200
             self.text = "temporary push failure" if is_error else ""
 

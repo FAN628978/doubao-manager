@@ -1344,7 +1344,7 @@ def test_archived_video_can_be_pushed_back_to_h3(tmp_path, monkeypatch):
     captured = {}
 
     class FakeResponse:
-        is_error = False
+        is_success = True
 
     class FakeClient:
         def __init__(self, **kwargs):

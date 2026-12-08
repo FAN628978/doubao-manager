@@ -343,3 +343,12 @@
       *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}
       .button-spinner,button[data-feedback-mode="native"].is-loading::before{animation:none;border-right-color:currentColor;opacity:.65}
     }
+
+.hub-modal { width:min(570px, 94vw); }
+.hub-connection { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:18px; padding:12px 14px; border:1px solid var(--line,#303b49); border-radius:9px; }
+.hub-connection span,.hub-switches small { color:var(--muted,#98a5b7); font-size:12px; }
+.hub-connection .online { color:#68d6ae; }
+.hub-switches { display:grid; gap:8px; margin-top:12px; }
+.hub-switches .setting-card { padding:9px 12px; }
+#hubFeedback:not(:empty) { margin-top:12px; font-size:13px; }
+.hub-modal .modal-foot { flex-wrap:wrap; }

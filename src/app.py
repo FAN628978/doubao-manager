@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 from playwright.async_api import async_playwright, BrowserContext, Error as BrowserError, Playwright
 
 from doubao_manager.account_names import read_doubao_account_name
+from doubao_manager.hub_control import HubControl
+from doubao_manager.hub_agent import manager_url
 from doubao_manager.login_methods import LoginRequired, configure_creation_output, read_account_details
 from doubao_manager.chrome_runtime import (
     extension_launch_args,
@@ -197,7 +199,9 @@ async def lifespan(app: FastAPI):
         factory = getattr(app.state, hook, None)
         if factory is not None:
             maintenance_tasks.append(asyncio.create_task(factory()))
+    hub_control.startup()
     yield
+    await hub_control.shutdown()
     for task in maintenance_tasks:
         task.cancel()
     if maintenance_tasks:
@@ -234,6 +238,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+hub_control = HubControl(BASE_DIR)
+app.include_router(hub_control.router)
 
 
 @app.middleware("http")
@@ -1373,8 +1379,8 @@ async def list_files():
 @app.get("/api/integration")
 async def integration_info():
     return {
-        "base_url": "http://127.0.0.1:8765",
-        "docs_url": "http://127.0.0.1:8765/docs",
+        "base_url": manager_url(),
+        "docs_url": manager_url().rstrip("/") + "/docs",
         "endpoints": [
             {"method": "GET", "path": "/api/accounts", "purpose": "获取账号档案"},
             {"method": "GET", "path": "/api/accounts/suggested-name", "purpose": "获取下一个默认账号名（doubao01、doubao02…）"},
