@@ -144,22 +144,33 @@ class HubControl:
             address = hub_agent.hub_url(settings.hub_url)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
+        old_address = old["hub_url"].rstrip("/")
+        same_hub = hub_agent.secure_service_url(old_address) == address
         return {**old,**settings.model_dump(),"hub_url":address,
                 "journal_hub":old.get("journal_hub",(old["hub_url"] or address).rstrip("/")),
-                "journal_scope":old.get("journal_scope",address) if old["hub_url"].rstrip("/")==address else address,
+                "journal_scope":old.get("journal_scope",old_address) if same_hub else address,
                 "name":settings.name.strip() or socket.gethostname(),"observe_only":False}
 
-    def saved_instance(self, cfg):
+    def saved_node_headers(self, cfg):
         journal = hub_agent.journal_path(cfg, self.root)
-        if cfg["hub_url"] != self.config()["hub_url"].rstrip("/") or not journal.is_file():
+        if cfg["hub_url"] != hub_agent.secure_service_url(self.config()["hub_url"].rstrip("/")) or not journal.is_file():
             return None
         with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            row = conn.execute("SELECT v FROM journal WHERE k='instance'").fetchone()
-        return json.loads(row[0]) if row else None
+            records = {k: json.loads(v) for k, v in conn.execute(
+                "SELECT k,v FROM journal WHERE k IN ('instance','public_credential')")}
+        if not records.get("instance"):
+            return None
+        headers = {"X-Node-Instance": records["instance"]}
+        if hub_agent.public_hub(cfg["hub_url"]):
+            if not records.get("public_credential"):
+                return None
+            headers["X-Node-Credential"] = records["public_credential"]
+        return headers
 
     async def probe(self, cfg):
         try:
-            async with httpx.AsyncClient(base_url=cfg["hub_url"],timeout=6,trust_env=False) as client:
+            async with httpx.AsyncClient(base_url=cfg["hub_url"],timeout=6,trust_env=False,
+                                         verify=hub_agent.service_tls(cfg["hub_url"])) as client:
                 r = await client.get("/health")
                 if r.status_code != 200 or r.json().get("service")!="doubao-hub":
                     raise HTTPException(422,"该地址没有返回调度中心健康状态")
@@ -168,10 +179,10 @@ class HubControl:
                     raise HTTPException(403,"该来源未启用节点免密钥连接")
                 if r.status_code!=200 or r.json().get("ok") is not True:
                     raise HTTPException(502,"节点连接测试接口响应异常")
-                instance = self.saved_instance(cfg)
-                if not instance:
+                headers = self.saved_node_headers(cfg)
+                if not headers:
                     return False
-                response = await client.get("/agent/work", headers={"X-Node-Instance": instance})
+                response = await client.get("/agent/work", headers=headers)
                 if response.status_code == 409 and response.json().get("detail") == "请先发送节点注册心跳":
                     return False
                 if response.status_code in hub_agent.NODE_ACCESS_ERRORS:
@@ -250,12 +261,13 @@ class HubControl:
     async def reapply(self, settings: Settings):
         async with self.lock:
             cfg = self.merged(settings)
-            instance = self.saved_instance(cfg)
-            if not instance:
+            headers = self.saved_node_headers(cfg)
+            if not headers:
                 raise HTTPException(409, "当前地址没有本机节点记录，请使用首次连接")
             try:
-                async with httpx.AsyncClient(base_url=cfg["hub_url"], timeout=6, trust_env=False) as client:
-                    response = await client.post("/agent/reapply", headers={"X-Node-Instance": instance},
+                async with httpx.AsyncClient(base_url=cfg["hub_url"], timeout=6, trust_env=False,
+                                             verify=hub_agent.service_tls(cfg["hub_url"])) as client:
+                    response = await client.post("/agent/reapply", headers=headers,
                                                  json={"name": cfg["name"]})
                 if response.status_code == 404:
                     raise HTTPException(502, "请先更新调度中心以支持重新接入")

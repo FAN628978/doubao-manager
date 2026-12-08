@@ -24,7 +24,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 
-from ..hub_agent import callback_headers
+from ..hub_agent import callback_headers, secure_service_url, service_tls
 from ..hub_control import allow_auto_return, allowed_callback, inherit_callback
 from .automation import *
 from .config import (
@@ -1218,11 +1218,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (attempt, jobid),
             )
         try:
+            target = secure_service_url(push["result_push_url"])
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(15.0, connect=5.0)
+                timeout=httpx.Timeout(15.0, connect=5.0), verify=service_tls(target)
             ) as client:
                 response = await client.post(
-                    push["result_push_url"],
+                    target,
                     headers=callback_headers(push["result_push_token"]),
                     data={"status": "canceled", "error_code": USER_CANCELED},
                 )
@@ -4102,12 +4103,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (attempt, jobid),
             )
         try:
+            target = secure_service_url(push["result_push_url"])
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(600.0, connect=15.0)
+                timeout=httpx.Timeout(600.0, connect=15.0), verify=service_tls(target)
             ) as client:
                 with video_path.open("rb") as video:
                     response = await client.post(
-                        push["result_push_url"],
+                        target,
                         headers=callback_headers(push["result_push_token"]),
                         data={"duration": str(push["duration"] or "")},
                         files={"file": (video_path.name, video, "video/mp4")},

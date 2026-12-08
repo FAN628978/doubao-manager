@@ -12,6 +12,28 @@ from doubao_manager import hub_agent
 from doubao_manager.hub_control import HubControl, Settings, allow_auto_return
 
 
+def test_public_https_reuses_journal_and_keeps_credential_on_hub(tmp_path):
+    ctl = HubControl(tmp_path)
+    address = "http://8.137.114.109:6001/doubao-hub"
+    hub_agent.write_json(ctl.path, {"hub_url": address})
+    cfg = ctl.merged(Settings(hub_url=address))
+    assert cfg["hub_url"] == address.replace("http:", "https:")
+    journal = hub_agent.journal_path(cfg, ctl.root)
+    assert journal == ctl.root / "agent.sqlite3"
+
+    async def run():
+        async with httpx.AsyncClient(base_url=cfg["hub_url"]) as hub, httpx.AsyncClient() as local:
+            for _ in range(2):
+                agent = hub_agent.Agent(hub, local, journal, "public-test")
+                agent.store.close()
+                headers = ctl.saved_node_headers(cfg)
+                assert len(headers["X-Node-Credential"]) == 64
+                assert hub.headers["X-Node-Credential"] == headers["X-Node-Credential"]
+                assert "X-Node-Credential" not in local.headers
+                assert headers["X-Node-Credential"] not in json.dumps(ctl.status())
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("status", [200, 409, 410])
 def test_probe_checks_existing_node_without_registering_or_claiming(tmp_path, monkeypatch, status):
     ctl = HubControl(tmp_path)

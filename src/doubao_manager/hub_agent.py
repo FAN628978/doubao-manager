@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import sqlite3
 import time
 import tempfile
@@ -18,6 +19,43 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+
+PUBLIC_ENDPOINT = "8.137.114.109:6001"
+PUBLIC_CA = """-----BEGIN CERTIFICATE-----
+MIIBszCCAVigAwIBAgIUOzdxKYzeIuSRsDuOjrK5tbyT92cwCgYIKoZIzj0EAwIw
+JTEjMCEGA1UEAwwaRG91YmFvIEh1YiBub2RlIHNlcnZpY2UgQ0EwHhcNMjYxMjA4
+MDUyOTQ4WhcNMzYxMjA1MDUyOTQ4WjAlMSMwIQYDVQQDDBpEb3ViYW8gSHViIG5v
+ZGUgc2VydmljZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJEEpiUp/20o
+k0Uz5qcCls/WpoFXC5j3HLOt/fHnUeYUCBorPO+B+sV4KFXtpbxHvOgNLcnLIJ2d
+toQWUlafY9CjZjBkMB0GA1UdDgQWBBRJS4HOjftJzphY87RVym451uSDozAfBgNV
+HSMEGDAWgBRJS4HOjftJzphY87RVym451uSDozASBgNVHRMBAf8ECDAGAQH/AgEA
+MA4GA1UdDwEB/wQEAwIBBjAKBggqhkjOPQQDAgNJADBGAiEA74cTdPq7FFqDgPpr
+upzt4ABSLIs57DyGU5hIYZy0Y6ACIQDiTpcRyB4d5nrWty6SGUke1twmXXVabv2L
+wQWrOriJLQ==
+-----END CERTIFICATE-----
+"""
+
+
+def public_hub(url):
+    parts = urlsplit(str(url))
+    return parts.netloc == PUBLIC_ENDPOINT and parts.path.rstrip("/") == "/doubao-hub"
+
+
+def secure_service_url(url):
+    parts = urlsplit(url)
+    if parts.netloc == PUBLIC_ENDPOINT and parts.scheme == "http" and (
+        public_hub(url) or re.fullmatch(r"/api/v1/doubao-results/[1-9][0-9]*", parts.path)
+    ):
+        return parts._replace(scheme="https").geturl()
+    return url
+
+
+def service_tls(url):
+    parts = urlsplit(str(url))
+    if parts.scheme == "https" and parts.netloc == PUBLIC_ENDPOINT:
+        return ssl.create_default_context(cadata=PUBLIC_CA)
+    return True
+
 
 def manager_url():
     host = os.getenv("DOUBAO_HOST", "127.0.0.1")
@@ -83,7 +121,7 @@ def hub_url(value):
         raise ValueError("请输入完整的调度中心 HTTP(S) 地址")
     if "\\" in value or any(ch.isspace() for ch in value.strip()):
         raise ValueError("请输入有效的 HTTP(S) 地址")
-    return value.strip().rstrip("/")
+    return secure_service_url(value.strip().rstrip("/"))
 
 
 def journal_path(config, directory):
@@ -122,6 +160,10 @@ class Agent:
         self.instance = self.get("instance") or secrets.token_hex(16)
         self.put("instance", self.instance)
         self.hub.headers["X-Node-Instance"] = self.instance
+        if self.hub.base_url.scheme == "https" and public_hub(self.hub.base_url):
+            credential = self.get("public_credential") or secrets.token_hex(32)
+            self.put("public_credential", credential)
+            self.hub.headers["X-Node-Credential"] = credential
         self.tasks = {}
         self.auto_accept = True
         self.auto_return = True
@@ -261,8 +303,9 @@ class Agent:
             f = p["fields"]
             validate_callback(f["result_push_url"])
             # Use a separate client so the manager's API key never goes to the callback.
-            async with httpx.AsyncClient(trust_env=False,timeout=20) as callback:
-                resp = await callback.post(f["result_push_url"],headers=callback_headers(f.get("result_push_token")),
+            target = secure_service_url(f["result_push_url"])
+            async with httpx.AsyncClient(trust_env=False, timeout=20, verify=service_tls(target)) as callback:
+                resp = await callback.post(target,headers=callback_headers(f.get("result_push_token")),
                     data={"status":"failed","error_code":code,"error_message":"操作者已确认任务失败"})
                 resp.raise_for_status()
         self.put(k,{"done":True})
@@ -390,7 +433,7 @@ async def controlled_run(path, once=False, observe_only=False):
             current = (hub_url(config_hub_url(config)),config.get("local_key") or os.getenv("DOUBAO_LOCAL_API_KEY",""))
             if identity != current:
                 await close_clients()
-                hub = httpx.AsyncClient(base_url=current[0],trust_env=False,timeout=12)
+                hub = httpx.AsyncClient(base_url=current[0],trust_env=False,timeout=12,verify=service_tls(current[0]))
                 local = httpx.AsyncClient(base_url=manager_url(),headers={"X-API-Key":current[1]} if current[1] else {},trust_env=False,timeout=15)
                 agent = Agent(hub,local,journal_path(config,path.parent),config.get("name") or socket.gethostname())
                 if identity is not None:
