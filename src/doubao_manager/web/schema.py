@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import json
 import os
-import time
 
 from .config import CHAT_PAGE_URL, CONFIRM_ANSWER
-from .models import BrowserZoomSetting, TaskDefaults
+from .models import BrowserZoomSetting, SharedConfirmationPreset
 from .utils import ts
 
 
@@ -33,37 +31,17 @@ def read_browser_zoom_percent(db) -> int:
     return 75
 
 
-def apply_task_defaults(conn, defaults: TaskDefaults) -> None:
-    settings = defaults.model_dump(exclude={"timer_enabled", "timer_interval_seconds", "confirmation_presets"})
-    row = conn.execute("SELECT value FROM local_settings WHERE key='next_task_timer'").fetchone()
-    timer = json.loads(row["value"]) if row else {}
-    interval = defaults.timer_interval_seconds
-    if timer.get("enabled") != defaults.timer_enabled or timer.get("interval_seconds") != interval:
-        settings["next_task_timer"] = json.dumps({
-            "enabled": defaults.timer_enabled,
-            "interval_seconds": interval,
-            "deadline_ms": int(time.time() * 1000) + interval * 1000 if defaults.timer_enabled else 0,
-            "revision": timer.get("revision", -1) + 1,
-        })
+def apply_confirmation_presets(conn, presets: list[SharedConfirmationPreset]) -> None:
+    stamp = ts()
     conn.executemany(
-        "INSERT INTO local_settings(key,value) VALUES(?,?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
-        ((key, str(int(value)) if isinstance(value, bool) else str(value))
-         for key, value in settings.items()),
+        "INSERT INTO confirmation_presets(id,name,text,created_at,updated_at) VALUES(?,?,?,?,?) "
+        "ON CONFLICT(id) DO UPDATE SET name=excluded.name,text=excluded.text,updated_at=excluded.updated_at "
+        "WHERE name<>excluded.name OR text<>excluded.text",
+        ((preset.id, preset.name, preset.text, stamp, stamp) for preset in presets),
     )
-
-    presets = defaults.confirmation_presets
-    if presets is not None:
-        stamp = ts()
-        conn.executemany(
-            "INSERT INTO confirmation_presets(id,name,text,created_at,updated_at) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(id) DO UPDATE SET name=excluded.name,text=excluded.text,updated_at=excluded.updated_at "
-            "WHERE name<>excluded.name OR text<>excluded.text",
-            ((preset.id, preset.name, preset.text, stamp, stamp) for preset in presets),
-        )
-        ids = [preset.id for preset in presets]
-        placeholders = ",".join("?" for _ in ids)
-        conn.execute(f"DELETE FROM confirmation_presets WHERE id NOT IN ({placeholders})", ids)
+    ids = [preset.id for preset in presets]
+    placeholders = ",".join("?" for _ in ids)
+    conn.execute(f"DELETE FROM confirmation_presets WHERE id NOT IN ({placeholders})", ids)
 
 
 def ensure_schema(db) -> None:

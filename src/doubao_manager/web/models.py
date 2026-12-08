@@ -123,16 +123,7 @@ class SharedConfirmationPreset(ConfirmationPresetInput):
     id: str = Field(pattern=r"^preset_[A-Za-z0-9_-]+$", max_length=80)
 
 
-class TaskDefaults(ScheduledDispatchSetting):
-    accepting_tasks: bool
-    timer_enabled: bool
-    timer_interval_seconds: int = Field(ge=1, le=86400)
-    video_submit_mode: Literal["auto", "manual"]
-    video_submit_entry: VideoSubmitEntry
-    video_model: Literal["Seedance 2.0 Fast"]
-    browser_zoom_percent: int = Field(ge=25, le=500)
-    processing_limit: int = Field(ge=0)
-    auto_switch_on_exception: bool
+class ConfirmationPresetConfig(BaseModel):
     confirmation_presets: list[SharedConfirmationPreset] | None = None
 
     @field_validator("confirmation_presets")

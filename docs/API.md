@@ -37,7 +37,7 @@
 X-API-Key: <你的密钥>
 ```
 
-可并发提交多个任务。执行时不同账号可以并行，同一账号依次处理。程序调度遵守全局并发上限，启动时从 `settings.defaults.json` 读取，运行期间可通过面板调整。
+可并发提交多个任务。执行时不同账号可以并行，同一账号依次处理。程序调度遵守全局并发上限，可通过面板调整，也可用 `DOUBAO_MAX_CONCURRENT_ACCOUNTS` 设置默认值。
 
 确认语支持预设管理：`GET/POST /api/v1/videos/confirmation-presets`、`PUT/DELETE /api/v1/videos/confirmation-presets/{preset_id}`。自动执行遇到豆包确认步骤时读取 `preset_default` 的当前内容，不使用代码中的固定文本。人工向指定任务发送时调用：
 
@@ -78,7 +78,7 @@ POST /api/v1/videos/generations/{job_id}/restart-auto
 
 网页面板手动点击“下一个任务”调用 `POST /api/v1/videos/generations/{job_id}/dispatch-next`，取出最早排队的其他任务，包括已自动放行但正在等待名额的任务。被选中的任务改为自动执行，沿用原有账号选择。程序调用同一接口时只选尚未放行的任务。
 
-“全局定时”由本地管理服务统一计时。管理台与扩展通过 `PATCH /api/settings/next-task-timer` 修改开关 `enabled` 或周期 `interval_seconds`（1 至 86400 秒，初始周期取自 `settings.defaults.json`）。每个已绑定任务的解析结果均包含同一份 `next_task_timer`，其中 `deadline_ms` 是下一次派发的 Unix 毫秒时间戳。到点且有并发名额时，从队列放行最早的未放行任务。并发已满或没有可放行任务时跳过本轮，继续下一轮倒计时。手动放行成功会重新计时。关闭任务页后服务继续计时，服务重启会恢复已保存的设置，错过多个周期时最多补派一个任务。
+“全局定时”由本地管理服务统一计时。管理台与扩展通过 `PATCH /api/settings/next-task-timer` 修改开关 `enabled` 或周期 `interval_seconds`（1 至 86400 秒，默认 60 秒）。每个已绑定任务的解析结果均包含同一份 `next_task_timer`，其中 `deadline_ms` 是下一次派发的 Unix 毫秒时间戳。到点且有并发名额时，从队列放行最早的未放行任务。并发已满或没有可放行任务时跳过本轮，继续下一轮倒计时。手动放行成功会重新计时。关闭任务页后服务继续计时，服务重启会恢复已保存的设置，错过多个周期时最多补派一个任务。
 
 ---
 
@@ -105,7 +105,7 @@ Content-Type: multipart/form-data
 | `task_name` | string | 可选 | 空 | 调用方显示名称，≤160 字；H3 使用统一格式 `项目 / 集数 / 镜头`，不参与生成幂等指纹 |
 | `idempotency_key` | string | 可选 | 空 | 幂等键，1～128 字；重复调用不会重复建单 |
 | `auto_start` | bool | 可选 | `false` | `true` 建单后直接进入调度；`false` 先排队，等待全局定时或用 `/generations/{id}/dispatch` 放行（或 `/start`）。为兼容旧调用，显式同时传 `submit_mode=manual` 时仍只排队 |
-| `submit_mode` | string | 可选 | 本地“自动执行”设置 | `auto`：进入调度后脚本自动点击发送并完成后续流程；`manual`：进入调度后只准备页面与素材，等待人工发送。`/dispatch` 只放行，不改变该值。H3 不传此字段，由本地管理台“任务设置”决定 |
+| `submit_mode` | string | 可选 | 本地“自动执行”设置（默认关闭） | `auto`：进入调度后脚本自动点击发送并完成后续流程；`manual`：进入调度后只准备页面与素材，等待人工发送。`/dispatch` 只放行，不改变该值。H3 不传此字段，由本地管理台“任务设置”决定 |
 
 自动任务下载归档后，如提交时同时提供 `result_push_url` 和 `result_push_token`，会自动把视频推送回服务器；推送失败只记录 `delivery_state=failed` 和下次建议重试时间，任务仍保持 `downloaded` 并保留本地归档视频，不会退回 `needs_review`。人工任务仍保留分步处理和手动推送流程。
 

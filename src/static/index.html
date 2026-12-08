@@ -156,7 +156,7 @@
         <div class="setting-card">
           <div class="setting-card-title"><label for="browserZoomSetting">豆包页面缩放</label></div>
           <div class="setting-number"><input id="browserZoomSetting" type="number" min="25" max="500" step="1" value="75" required aria-describedby="browserZoomHint"><span>%</span></div>
-          <small id="browserZoomHint">下次打开或刷新豆包页面时生效。</small>
+          <small id="browserZoomHint">默认 75%，下次打开或刷新豆包页面时生效。</small>
         </div>
       </div>
     </section>
@@ -176,7 +176,7 @@
       </div>
     </section>
 
-    <div class="settings-save-note"><span>i</span><p><strong>保存后立即生效</strong>本机调整持续到下次启动，重启后读取 settings.defaults.json。</p></div>
+    <div class="settings-save-note"><span>i</span><p><strong>保存后立即生效</strong>关闭全局定时后，已放行的任务继续处理。</p></div>
   </div><div class="modal-foot"><button type="button" class="btn" onclick="closeModal('submitModeModal')">取消</button><button type="submit" class="btn primary">保存设置</button></div></form>
 </div></div>
 
@@ -189,7 +189,7 @@
     <div class="hub-switches"><div class="setting-card"><div class="setting-card-title"><label for="hubAutoConnect">自动连接</label><label class="switch-control"><input id="hubAutoConnect" type="checkbox" aria-label="自动连接"><span class="switch-track" aria-hidden="true"></span></label></div><small>启动时连接调度中心</small></div>
     <div class="setting-card"><div class="setting-card-title"><label for="hubAutoAccept">自动接单</label><label class="switch-control"><input id="hubAutoAccept" type="checkbox" aria-label="自动接单"><span class="switch-track" aria-hidden="true"></span></label></div><small>领取新的调度中心任务</small></div>
     <div class="setting-card"><div class="setting-card-title"><label for="hubAutoReturn">自动回传</label><label class="switch-control"><input id="hubAutoReturn" type="checkbox" aria-label="自动回传"><span class="switch-track" aria-hidden="true"></span></label></div><small>归档后直传 MyH3，失败后重试</small></div></div>
-    <small>本机调整持续到下次启动，重启后读取 settings.defaults.json。</small><div id="hubFeedback" role="status"></div>
+    <div id="hubFeedback" role="status"></div>
   </div><div class="modal-foot"><button type="button" class="btn" id="hubTest">测试连接</button><button type="button" class="btn" id="hubDisconnect">断开</button><button type="submit" class="btn" id="hubSave">保存</button><button type="button" class="btn primary" id="hubConnect">连接</button></div></form>
 </div></div>
 <div class="toast" id="toast"></div>

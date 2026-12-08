@@ -212,15 +212,9 @@ class HubControl:
             creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
-    def startup(self, defaults: Settings | None = None):
+    def startup(self):
         try:
-            if defaults is not None:
-                saved = hub_agent.read_json(self.path)
-                cfg = self.merged(defaults)
-                if cfg != saved:
-                    hub_agent.write_json(self.path, cfg)
-            else:
-                cfg = self.config()
+            cfg = self.config()
             if cfg.get("auto_connect") and cfg.get("hub_url"):
                 self.start()
         except (OSError, ValueError):
