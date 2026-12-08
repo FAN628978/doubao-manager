@@ -3,6 +3,7 @@
 No live Doubao browsing, account session, or generation costs are used here.
 """
 import asyncio
+import json
 import os
 import sys
 import threading
@@ -1233,7 +1234,9 @@ def test_confirmation_presets_can_be_added_and_edited(tmp_path, monkeypatch):
     with TestClient(application.app) as client:
         presets = client.get('/api/v1/videos/confirmation-presets')
         assert presets.status_code == 200
-        assert presets.json()[0]['text'] == web_api.CONFIRM_ANSWER
+        defaults = json.loads(application.DEFAULT_SETTINGS_PATH.read_text(encoding="utf-8"))
+        shared_default = next(p for p in defaults["tasks"]["confirmation_presets"] if p["id"] == "preset_default")
+        assert presets.json()[0]['text'] == shared_default["text"]
 
         created = client.post('/api/v1/videos/confirmation-presets', json={
             'name': '快速确认', 'text': '请按上述参数开始生成。',

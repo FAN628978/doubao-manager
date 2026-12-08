@@ -1641,7 +1641,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
     def confirmation_presets():
         with db() as c:
             return [dict(row) for row in c.execute(
-                "SELECT id,name,text,created_at,updated_at FROM confirmation_presets ORDER BY created_at,id")]
+                "SELECT id,name,text,created_at,updated_at FROM confirmation_presets "
+                "ORDER BY (id='preset_default') DESC,created_at,rowid")]
 
     def default_confirmation_text() -> str:
         with db() as c:
