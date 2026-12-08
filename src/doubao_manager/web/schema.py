@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import os
+import time
 
 from .config import CHAT_PAGE_URL, CONFIRM_ANSWER
-from .models import BrowserZoomSetting
+from .models import BrowserZoomSetting, TaskDefaults
 from .utils import ts
 
 
@@ -29,6 +31,26 @@ def read_browser_zoom_percent(db) -> int:
         except ValueError:
             pass
     return 75
+
+
+def apply_task_defaults(conn, defaults: TaskDefaults) -> None:
+    settings = defaults.model_dump(exclude={"timer_enabled", "timer_interval_seconds"})
+    row = conn.execute("SELECT value FROM local_settings WHERE key='next_task_timer'").fetchone()
+    timer = json.loads(row["value"]) if row else {}
+    interval = defaults.timer_interval_seconds
+    if timer.get("enabled") != defaults.timer_enabled or timer.get("interval_seconds") != interval:
+        settings["next_task_timer"] = json.dumps({
+            "enabled": defaults.timer_enabled,
+            "interval_seconds": interval,
+            "deadline_ms": int(time.time() * 1000) + interval * 1000 if defaults.timer_enabled else 0,
+            "revision": timer.get("revision", -1) + 1,
+        })
+    conn.executemany(
+        "INSERT INTO local_settings(key,value) VALUES(?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
+        ((key, str(int(value)) if isinstance(value, bool) else str(value))
+         for key, value in settings.items()),
+    )
 
 
 def ensure_schema(db) -> None:

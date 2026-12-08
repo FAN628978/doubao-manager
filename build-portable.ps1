@@ -50,6 +50,7 @@ try {
         -Destination $packageDir -Recurse -Force
 
     # The release ZIP excludes data. Existing local data is restored after compression.
+    Copy-Item -LiteralPath (Join-Path $projectDir "settings.defaults.json") -Destination $packageDir
     Set-Content -LiteralPath (Join-Path $packageDir "README.txt") -Encoding UTF8 -Value @"
 Doubao Account Desk Portable
 
@@ -57,7 +58,7 @@ Doubao Account Desk Portable
 2. Double-click $packageName.exe. The manager will open in your default browser.
 3. Keep the command window open. Close it or press Ctrl+C to stop the program.
 4. Account sessions, the database, and downloaded videos are stored in the data folder.
-5. To upgrade, extract the new ZIP to a new folder, close the old program, then copy the entire old data folder into the new extracted folder and replace its data folder. This also keeps your old task settings.
+5. To upgrade, extract the new ZIP to a new folder, close the old program, then copy the entire old data folder into the new extracted folder and replace its data folder. The manager loads task settings from settings.defaults.json on each start.
 6. This package supports 64-bit Windows 10/11 and includes its managed Chrome runtime.
 7. This package does not include a data folder. It is created automatically on first launch.
 

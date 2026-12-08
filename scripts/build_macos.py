@@ -171,6 +171,7 @@ def build(arch: str, cache: Path, dist: Path) -> Path:
                 write_python(package, python_archive, resources)
                 write_tree(package, Path(dependencies), f"{resources}/dependencies", exclude=("bin", "include"))
                 write_file(package, ROOT / "portable_main.py", f"{project}/portable_main.py")
+                write_file(package, ROOT / "settings.defaults.json", f"{project}/settings.defaults.json")
                 write_tree(package, ROOT / "src", f"{project}/src")
                 write_tree(package, ROOT / "browser" / "extension", f"{project}/browser/extension")
                 package.writestr(f"{name}/使用说明.txt", f"{README}\n系统要求：macOS {MACOS_MINIMUM} 或更新版本。\n")

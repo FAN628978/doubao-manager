@@ -1,0 +1,22 @@
+{
+  "hub": {
+    "hub_url": "http://100.67.183.50:8770",
+    "name": "",
+    "auto_connect": true,
+    "auto_accept": true,
+    "auto_return": true
+  },
+  "tasks": {
+    "accepting_tasks": true,
+    "timer_enabled": true,
+    "timer_interval_seconds": 70,
+    "video_submit_mode": "auto",
+    "scheduled_dispatch_enabled": false,
+    "scheduled_dispatch_time": "02:00",
+    "video_submit_entry": "ai_creation",
+    "video_model": "Seedance 2.0 Fast",
+    "browser_zoom_percent": 100,
+    "processing_limit": 6,
+    "auto_switch_on_exception": false
+  }
+}

@@ -119,6 +119,18 @@ class AutoSwitchOnExceptionSetting(BaseModel):
     auto_switch_on_exception: bool
 
 
+class TaskDefaults(ScheduledDispatchSetting):
+    accepting_tasks: bool
+    timer_enabled: bool
+    timer_interval_seconds: int = Field(ge=1, le=86400)
+    video_submit_mode: Literal["auto", "manual"]
+    video_submit_entry: VideoSubmitEntry
+    video_model: Literal["Seedance 2.0 Fast"]
+    browser_zoom_percent: int = Field(ge=25, le=500)
+    processing_limit: int = Field(ge=0)
+    auto_switch_on_exception: bool
+
+
 class ConfirmationSendRequest(BaseModel):
     preset_id: str = Field(min_length=1, max_length=80)
 

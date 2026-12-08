@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from playwright.async_api import async_playwright, BrowserContext, Error as BrowserError, Playwright
 
 from doubao_manager.account_names import read_doubao_account_name
-from doubao_manager.hub_control import HubControl
+from doubao_manager.hub_control import HubControl, Settings as HubSettings
 from doubao_manager.hub_agent import manager_url
 from doubao_manager.login_methods import LoginRequired, configure_creation_output, read_account_details
 from doubao_manager.chrome_runtime import (
@@ -29,7 +29,8 @@ from doubao_manager.chrome_runtime import (
     resolve_project_chrome,
     set_doubao_zoom_preferences,
 )
-from doubao_manager.web.schema import read_browser_zoom_percent
+from doubao_manager.web.models import TaskDefaults
+from doubao_manager.web.schema import apply_task_defaults, read_browser_zoom_percent
 
 from doubao_manager.windows_taskbar import (
     account_title_prefix,
@@ -38,6 +39,7 @@ from doubao_manager.windows_taskbar import (
 
 SOURCE_DIR = Path(__file__).resolve().parent
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else SOURCE_DIR.parent
+DEFAULT_SETTINGS_PATH = APP_DIR / "settings.defaults.json"
 MAC_DATA_HOME = os.getenv("DOUBAO_MAC_DATA_HOME")
 BASE_DIR = Path(MAC_DATA_HOME).expanduser().resolve() if MAC_DATA_HOME else APP_DIR
 STATIC_DIR = SOURCE_DIR / "static"
@@ -177,9 +179,14 @@ def init_db() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global playwright_runtime
+    defaults = json.loads(DEFAULT_SETTINGS_PATH.read_text(encoding="utf-8-sig"))
+    task_defaults = TaskDefaults.model_validate(defaults["tasks"])
+    hub_defaults = HubSettings.model_validate(defaults["hub"])
     init_db()
     from web_api import recover_interrupted_jobs
     recover_interrupted_jobs(db, base_dir=BASE_DIR)
+    with db() as conn:
+        apply_task_defaults(conn, task_defaults)
     playwright_runtime = await async_playwright().start()
     resume_queue = getattr(app.state, "video_resume_queue", None)
     if resume_queue is not None:
@@ -199,7 +206,7 @@ async def lifespan(app: FastAPI):
         factory = getattr(app.state, hook, None)
         if factory is not None:
             maintenance_tasks.append(asyncio.create_task(factory()))
-    hub_control.startup()
+    hub_control.startup(hub_defaults)
     yield
     await hub_control.shutdown()
     for task in maintenance_tasks:
