@@ -46,6 +46,14 @@ def validate_callback(url):
 
 LOG = logging.getLogger("hub-agent")
 
+NODE_ACCESS_ERRORS = {
+    401: "调度中心未授权此节点，请管理员检查接入配置（HTTP 401）",
+    403: "调度中心拒绝此节点接入，请管理员检查接入申请和允许的网络（HTTP 403）",
+    409: "节点实例绑定冲突，请管理员核对本机的接入记录（HTTP 409）",
+    410: "该电脑节点已删除，可点击“重新申请接入”提交新申请（HTTP 410）",
+    423: "接入申请正在等待调度中心管理员审批（HTTP 423）",
+}
+
 
 def read_json(path):
     if not path.is_file():
@@ -355,6 +363,7 @@ async def controlled_run(path, once=False, observe_only=False):
     status_path = path.with_name("agent-runtime.json")
     config = read_json(path)
     active = bool(config.get("auto_connect", True))
+    removed = False
     last_heartbeat = read_json(status_path).get("last_heartbeat", 0)
     agent = None
     identity = None
@@ -387,10 +396,12 @@ async def controlled_run(path, once=False, observe_only=False):
                 if identity is not None:
                     last_heartbeat = 0
                 identity = current
+                removed = False
                 retry_at = 0
             cmd = config.get("command_id")
             if cmd and cmd != agent.get("control_command"):
                 active = config["command"] == "connect"
+                removed = False
                 retry_at = 0
                 delay = 2
                 agent.put("control_command",cmd)
@@ -405,13 +416,16 @@ async def controlled_run(path, once=False, observe_only=False):
             agent.observe_only = observe_only or bool(config.get("observe_only",False))
             agent.auto_accept = config.get("auto_accept",True)
             agent.auto_return = config.get("auto_return",True)
-            if not active:
+            if not active or removed:
                 if agent.tasks:
                     for task in agent.tasks.values():
                         task.cancel()
                     await asyncio.gather(*agent.tasks.values(),return_exceptions=True)
                     agent.tasks.clear()
-                publish("disconnected")
+                if removed:
+                    publish("removed", NODE_ACCESS_ERRORS[410])
+                else:
+                    publish("disconnected")
             elif time.monotonic() >= retry_at:
                 try:
                     await agent.tick()
@@ -421,8 +435,17 @@ async def controlled_run(path, once=False, observe_only=False):
                 except (httpx.HTTPError,ValueError,KeyError) as exc:
                     last_heartbeat = agent.last_heartbeat or last_heartbeat
                     code = exc.response.status_code if isinstance(exc,httpx.HTTPStatusError) else None
-                    message = {401:"此节点来源未启用免密钥连接",409:"节点实例绑定冲突"}.get(code,"调度中心暂不可用")
-                    publish("reconnecting",message)
+                    heartbeat_error = code is not None and exc.request.url.path.endswith("/agent/heartbeat")
+                    removed = heartbeat_error and code == 410
+                    state = "reconnecting"
+                    if removed:
+                        state = "removed"
+                    elif heartbeat_error and code == 423:
+                        state = "pending_approval"
+                    message = NODE_ACCESS_ERRORS.get(code) if heartbeat_error else None
+                    if message is None:
+                        message = f"调度中心请求失败（HTTP {code}）" if code else "调度中心暂不可用"
+                    publish(state, message)
                     retry_at = time.monotonic()+delay
                     delay = min(delay*2,30)
                     if once:

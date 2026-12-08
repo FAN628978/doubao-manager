@@ -2,14 +2,19 @@
   const el = id => document.getElementById(id);
   const modal = el('hubModal');
   const labels = {connected:'已连接', connecting:'正在连接', reconnecting:'正在重连',
-    disconnected:'已断开', disconnecting:'正在断开', offline:'节点离线'};
+    disconnected:'已断开', disconnecting:'正在断开', offline:'节点离线',
+    removed:'接入已停用', pending_approval:'等待审批'};
   let timer, session = 0, busy = false, ready = false, lastState = '';
+  let removedAddress = '';
   function controls() {
+    el('hubConnect').textContent = removedAddress && removedAddress === el('hubAddress').value.trim() ? '重新申请接入' : '连接';
     for (const id of ['hubTest','hubConnect','hubSave']) el(id).disabled = busy || !ready;
     el('hubDisconnect').disabled = busy || !ready || ['disconnected','disconnecting'].includes(lastState);
   }
   function render(data, fill) {
     lastState = data.state;
+    if (lastState === 'removed') removedAddress = data.hub_url;
+    if (lastState === 'connected' || lastState === 'pending_approval') removedAddress = '';
     el('hubState').textContent = (labels[lastState] || '状态未知') +
       (data.error ? ' · '+data.error : data.center_paused ? ' · 中心已暂停接单' : '');
     el('hubState').classList.toggle('online', lastState === 'connected');
@@ -54,11 +59,16 @@
       const data = await api('/api/hub/'+type, {method:type==='settings'?'PUT':'POST',
         body:type==='disconnect'?undefined:JSON.stringify(payload())});
       if (version !== session) return;
+      if (type === 'reapply' || (type === 'test' && data.node_verified)) removedAddress = '';
       if (type !== 'test') render(data,type!=='disconnect');
-      el('hubFeedback').textContent = {test:'测试通过，节点可免密钥连接调度中心。',settings:'设置已保存。',
-        connect:'连接请求已发送。',disconnect:'已请求断开。'}[type];
+      el('hubFeedback').textContent = {test:data.node_verified?'调度中心可达，本机节点身份已通过校验。':'调度中心可达。请点击“连接”发送注册心跳，首次接入需管理员审批。',settings:'设置已保存。',
+        connect:'连接请求已发送。',disconnect:'已请求断开。',
+        reapply:data.application_state==='approved'?'接入已获批准，正在连接。':'重新接入申请已提交。请在调度中心「电脑节点」批准接入，批准后本机会自动连接。'}[type];
     } catch (e) {
-      if (version === session) el('hubFeedback').textContent=e.message;
+      if (version === session) {
+        if (e.status === 410) removedAddress = el('hubAddress').value.trim();
+        el('hubFeedback').textContent=e.message;
+      }
     } finally {
       if (version === session) { busy=false; controls(); }
     }
@@ -72,7 +82,9 @@
     if (!modal.classList.contains('show')) { clearTimeout(timer); session++; }
   }).observe(modal,{attributes:true,attributeFilter:['class']});
   el('hubForm').addEventListener('submit',e=>{e.preventDefault(); action('settings');});
-  for (const [id,type] of [['hubTest','test'],['hubConnect','connect'],['hubDisconnect','disconnect']]) {
+  el('hubAddress').addEventListener('input', controls);
+  el('hubConnect').addEventListener('click',()=>action(removedAddress && removedAddress===el('hubAddress').value.trim()?'reapply':'connect'));
+  for (const [id,type] of [['hubTest','test'],['hubDisconnect','disconnect']]) {
     el(id).addEventListener('click',()=>action(type));
   }
 })();

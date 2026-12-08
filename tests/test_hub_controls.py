@@ -1,6 +1,7 @@
 import asyncio
 import json
 import socket
+import sqlite3
 import time
 
 import httpx
@@ -9,6 +10,100 @@ from fastapi import HTTPException
 
 from doubao_manager import hub_agent
 from doubao_manager.hub_control import HubControl, Settings, allow_auto_return
+
+
+@pytest.mark.parametrize("status", [200, 409, 410])
+def test_probe_checks_existing_node_without_registering_or_claiming(tmp_path, monkeypatch, status):
+    ctl = HubControl(tmp_path)
+    opts = Settings(hub_url="http://hub")
+    hub_agent.write_json(ctl.path, opts.model_dump())
+    instance = "a" * 32
+    calls = []
+
+    def endpoint(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"service": "doubao-hub"})
+        if request.url.path == "/agent/connection-test":
+            return httpx.Response(200, json={"ok": True})
+        assert request.headers["X-Node-Instance"] == instance
+        return httpx.Response(status, json=[] if status == 200 else {"detail": "请先发送节点注册心跳"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(endpoint), **kw))
+    assert not asyncio.run(ctl.test(opts))["node_verified"]
+    with sqlite3.connect(ctl.root / "agent.sqlite3") as conn:
+        conn.execute("CREATE TABLE journal(k TEXT PRIMARY KEY,v TEXT)")
+        conn.execute("INSERT INTO journal VALUES('instance',?)", (json.dumps(instance),))
+    calls.clear()
+    if status == 410:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(ctl.connect(opts))
+        assert error.value.status_code == 410 and "已删除" in error.value.detail
+        assert "command_id" not in hub_agent.read_json(ctl.path)
+    else:
+        assert asyncio.run(ctl.test(opts))["node_verified"] == (status == 200)
+    assert calls == [("GET", "/health"), ("GET", "/agent/connection-test"), ("GET", "/agent/work")]
+
+
+@pytest.mark.parametrize(("code", "state"), [(410, "removed"), (423, "pending_approval")])
+def test_heartbeat_access_state(tmp_path, monkeypatch, code, state):
+    path = tmp_path / "agent.json"
+    hub_agent.write_json(path, {"hub_url": "http://hub"})
+    ticks = []
+    states = []
+
+    async def tick(self):
+        ticks.append(True)
+        request = httpx.Request("POST", "http://hub/agent/heartbeat")
+        httpx.Response(code, request=request).raise_for_status()
+
+    async def sleep(_):
+        runtime = hub_agent.read_json(tmp_path / "agent-runtime.json")
+        states.append(runtime["state"])
+        assert str(code) in runtime["error"]
+        if len(states) == 2:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(hub_agent.Agent, "tick", tick)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(hub_agent.controlled_run(path))
+    assert states == [state, state] and len(ticks) == 1
+
+
+@pytest.mark.parametrize("status", [200, 403, 404])
+def test_reapply_uses_saved_instance_and_only_connects_after_ack(tmp_path, monkeypatch, status):
+    ctl = HubControl(tmp_path)
+    opts = Settings(hub_url="http://hub", name="电脑")
+    hub_agent.write_json(ctl.path, opts.model_dump())
+    original = dict(instance="a"*32, **{"submit:job_1": "accepted"})
+    with sqlite3.connect(ctl.root / "agent.sqlite3") as conn:
+        conn.execute("CREATE TABLE journal(k TEXT PRIMARY KEY,v TEXT)")
+        conn.executemany("INSERT INTO journal VALUES(?,?)", ((k,json.dumps(v)) for k,v in original.items()))
+    calls = []
+    def endpoint(request):
+        calls.append(request.url.path)
+        assert request.headers["X-Node-Instance"] == original["instance"]
+        assert json.loads(request.content) == {"name": opts.name}
+        return httpx.Response(status, json={"state": "pending_approval", "detail": "申请已被拒绝"})
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(endpoint), **kw))
+    with pytest.raises(HTTPException) as target:
+        asyncio.run(ctl.reapply(Settings(hub_url="http://other")))
+    assert target.value.status_code == 409 and not calls
+    if status == 200:
+        result = asyncio.run(ctl.reapply(opts))
+        assert result["application_state"] == "pending_approval"
+        assert hub_agent.read_json(ctl.path)["command"] == "connect"
+    else:
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(ctl.reapply(opts))
+        assert refused.value.status_code == (502 if status == 404 else status)
+        assert "command" not in hub_agent.read_json(ctl.path)
+    assert calls == ["/agent/reapply"]
+    with sqlite3.connect(ctl.root / "agent.sqlite3") as conn:
+        assert {k:json.loads(v) for k,v in conn.execute("SELECT k,v FROM journal")} == original
 
 
 def test_keyless_probe_and_settings_preserve_instance(tmp_path, monkeypatch):

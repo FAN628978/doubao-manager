@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -104,6 +105,7 @@ class HubControl:
         self.router.add_api_route("/test",self.test,methods=["POST"])
         self.router.add_api_route("/settings",self.save,methods=["PUT"])
         self.router.add_api_route("/connect",self.connect,methods=["POST"])
+        self.router.add_api_route("/reapply",self.reapply,methods=["POST"])
         self.router.add_api_route("/disconnect",self.disconnect,methods=["POST"])
 
     def config(self):
@@ -128,12 +130,12 @@ class HubControl:
                 state = "offline"
         elif state == "connected" and time.time()-live.get("last_heartbeat",0)>45:
             state = "offline"
-        elif state == "reconnecting" and time.time()-live.get("updated",0)>60:
+        elif state in ("reconnecting","removed","pending_approval") and time.time()-live.get("updated",0)>60:
             state = "offline"
         return {**{k:cfg[k] for k in ("hub_url","name","auto_connect","auto_accept","auto_return")},
                 "state":state,
                 "last_heartbeat":live.get("last_heartbeat") or None,
-                "error":live.get("error","") if state=="reconnecting" else "",
+                "error":live.get("error","") if state in ("reconnecting","removed","pending_approval") else "",
                 "center_paused":state=="connected" and live.get("center_paused",False)}
 
     def merged(self, settings):
@@ -147,6 +149,14 @@ class HubControl:
                 "journal_scope":old.get("journal_scope",address) if old["hub_url"].rstrip("/")==address else address,
                 "name":settings.name.strip() or socket.gethostname(),"observe_only":False}
 
+    def saved_instance(self, cfg):
+        journal = hub_agent.journal_path(cfg, self.root)
+        if cfg["hub_url"] != self.config()["hub_url"].rstrip("/") or not journal.is_file():
+            return None
+        with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute("SELECT v FROM journal WHERE k='instance'").fetchone()
+        return json.loads(row[0]) if row else None
+
     async def probe(self, cfg):
         try:
             async with httpx.AsyncClient(base_url=cfg["hub_url"],timeout=6,trust_env=False) as client:
@@ -158,12 +168,27 @@ class HubControl:
                     raise HTTPException(403,"该来源未启用节点免密钥连接")
                 if r.status_code!=200 or r.json().get("ok") is not True:
                     raise HTTPException(502,"节点连接测试接口响应异常")
-        except (httpx.HTTPError,ValueError,AttributeError) as exc:
+                instance = self.saved_instance(cfg)
+                if not instance:
+                    return False
+                response = await client.get("/agent/work", headers={"X-Node-Instance": instance})
+                if response.status_code == 409 and response.json().get("detail") == "请先发送节点注册心跳":
+                    return False
+                if response.status_code in hub_agent.NODE_ACCESS_ERRORS:
+                    raise HTTPException(response.status_code, hub_agent.NODE_ACCESS_ERRORS[response.status_code])
+                if response.status_code != 200 or not isinstance(response.json(), list):
+                    raise HTTPException(502, f"调度中心节点校验接口响应异常（HTTP {response.status_code}）")
+                return True
+        except httpx.RequestError as exc:
             raise HTTPException(502,"无法连接调度中心，请检查地址和网络") from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(500,"读取本机节点身份失败，请检查 Agent 的本地记录") from exc
+        except (ValueError,AttributeError) as exc:
+            raise HTTPException(502,"节点连接测试数据格式异常") from exc
 
     async def test(self, settings: Settings):
-        await self.probe(self.merged(settings))
-        return {"ok":True}
+        verified = await self.probe(self.merged(settings))
+        return {"ok":True, "node_verified":verified}
 
     def start(self):
         if self.child and self.child.poll() is None:
@@ -215,11 +240,42 @@ class HubControl:
     async def connect(self, settings: Settings):
         async with self.lock:
             cfg = self.merged(settings)
-            await self.probe(cfg)
-            cfg.update(command="connect",command_id=secrets.token_hex(12),command_at=time.time())
-            hub_agent.write_json(self.path,cfg)
-            self.start()
-            return self.status()
+            try:
+                await self.probe(cfg)
+            except HTTPException as exc:
+                if exc.status_code != 423:
+                    raise
+            return self.start_connection(cfg)
+
+    def start_connection(self, cfg):
+        cfg.update(command="connect",command_id=secrets.token_hex(12),command_at=time.time())
+        hub_agent.write_json(self.path,cfg)
+        self.start()
+        return self.status()
+
+    async def reapply(self, settings: Settings):
+        async with self.lock:
+            cfg = self.merged(settings)
+            instance = self.saved_instance(cfg)
+            if not instance:
+                raise HTTPException(409, "当前地址没有本机节点记录，请使用首次连接")
+            try:
+                async with httpx.AsyncClient(base_url=cfg["hub_url"], timeout=6, trust_env=False) as client:
+                    response = await client.post("/agent/reapply", headers={"X-Node-Instance": instance},
+                                                 json={"name": cfg["name"]})
+                if response.status_code == 404:
+                    raise HTTPException(502, "请先更新调度中心以支持重新接入")
+                if response.is_error:
+                    detail = response.json().get("detail")
+                    raise HTTPException(response.status_code, detail if isinstance(detail, str) else "重新接入申请失败")
+                state = response.json()["state"]
+                if state not in ("pending_approval", "approved"):
+                    raise ValueError("unexpected enrollment state")
+            except httpx.RequestError as exc:
+                raise HTTPException(502, "无法提交申请，请检查调度中心地址和网络") from exc
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise HTTPException(502, "调度中心返回的接入申请状态无效") from exc
+            return {**self.start_connection(cfg), "application_state": state}
 
     async def disconnect(self):
         async with self.lock:
