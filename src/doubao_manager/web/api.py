@@ -85,6 +85,14 @@ logger = logging.getLogger(__name__)
 OperatorAction = Annotated[bool, Header(alias="X-Operator-Action")]
 
 
+# These failures can be recovered by watching the submitted result again.
+RESULT_RECOVERY_ERRORS = {
+    "DETAIL_SAVE_NOT_FOUND", "DETAIL_SAVE_FAILED", "RESULT_URL_NOT_FOUND",
+    "DOWNLOAD_HTTP_ERROR", "PARTIAL_DOWNLOAD", "INVALID_VIDEO_SIZE", "INVALID_VIDEO",
+    "WAIT_TIMEOUT",
+}
+
+
 class BrowserWindowsFull(HTTPException):
     def __init__(self):
         super().__init__(409, "账号窗口已达并发上限，等待可复用的账号或窗口关闭")
@@ -1395,6 +1403,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         heartbeat_task = None
         account_claimed = False
         download_succeeded = False
+        recovering_download = False
         ctx = None
         worker_error_code = ""
         try:
@@ -1555,12 +1564,26 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     await bind_task_page(jobid, page)
 
                 req._submit_entry = local_video_submit_entry()
-                result = await perform(
-                    ctx, req, assets, target, status, page_url, binding,
-                    on_manual_ready=manual_ready,
-                    confirmation_text=default_confirmation_text(),
-                    close_on_success=False, on_review_page=task_page,
-                )
+                try:
+                    result = await perform(
+                        ctx, req, assets, target, status, page_url, binding,
+                        on_manual_ready=manual_ready,
+                        confirmation_text=default_confirmation_text(),
+                        close_on_success=False, on_review_page=task_page,
+                    )
+                except ReviewNeeded as error:
+                    if not can_resume_download(jobid, error):
+                        raise
+                    # The worker still owns this account and processing slot.
+                    # Reuse the takeover resume path without submitting again.
+                    recovering_download = True
+                    token = claim_recall(jobid)
+                    try:
+                        await recall_bound_result(jobid, req.account_id, token, False, operator_action, error)
+                        download_succeeded = True
+                    finally:
+                        release_recall(jobid, token)
+                    return
                 if result.get("manual"):
                     return
                 await automatic_step_delay(req.submit_mode or "auto")
@@ -1589,10 +1612,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     prepared_pages.pop(jobid, None)
             if account_claimed:
                 await release_account_slot_if_finished(jobid, req.account_id)
-            if worker_error_code == DAILY_QUOTA_EXHAUSTED:
+            if worker_error_code == DAILY_QUOTA_EXHAUSTED and not recovering_download:
                 await retry_after_daily_video_quota(jobid, req.account_id)
             elif (
                 worker_error_code
+                and not recovering_download
                 and auto_switch_allowed
                 and local_auto_switch_on_exception()
             ):
@@ -3777,132 +3801,179 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             c.execute("""UPDATE video_web_jobs SET recall_state='', recall_token='', recall_started_at=''
                          WHERE job_id=? AND recall_token=?""", (jobid, token))
 
+    def validate_recall_url(item, url):
+        if not url or not CHAT_PAGE_URL.search(url):
+            if item["status"] == MANUAL_WAIT:
+                raise HTTPException(409, "准备页面已关闭，且未记录具体会话；请在豆包历史记录中人工核对，"
+                                         "并用“复查归档”导入视频")
+            raise HTTPException(409, "该任务没有记录具体会话页，无法召回")
+        p = urlparse(url)
+        is_test_page = (os.getenv("DOUBAO_TEST_MODE") == "1" and p.scheme == "http"
+                        and p.hostname in ("127.0.0.1", "localhost"))
+        if not is_test_page and (p.scheme != "https" or p.hostname not in ("doubao.com", "www.doubao.com")):
+            raise HTTPException(422, "任务网页不是受信任的豆包地址")
+
+    def can_resume_download(jobid, error):
+        if error.code not in RESULT_RECOVERY_ERRORS:
+            return False
+        item = detail(jobid)
+        web = item["web"]
+        return (item["status"] in ("generating", "downloading", "confirming")
+                and web["result_card_index"] is not None and not web["operator_takeover"])
+
+    async def recall_bound_result(jobid: str, account_id: str, token: str, preserve_downloaded: bool,
+                                  operator_action: bool, recovery_error: ReviewNeeded | None = None):
+        if recovery_error:
+            now = ts()
+            with db() as c:
+                c.execute(
+                    "UPDATE video_web_jobs SET phase_started_at=?,recall_started_at=?,last_heartbeat_at=? "
+                    "WHERE job_id=? AND recall_token=?", (now, now, now, jobid, token),
+                )
+                c.execute(
+                    "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
+                    (jobid, "generating", f"{recovery_error.message}。自动恢复原任务流程，再次等待并下载原视频（限一次）", now),
+                )
+        item = detail(jobid)
+        idle_close = idle_close_tasks.pop(account_id, None)
+        if idle_close is not None and not idle_close.done():
+            idle_close.cancel()
+        url = (item["web"].get("web_page_url") or "").strip()
+        expected_session = (item["web"].get("session_id") or session_binding(url)[1]) if recovery_error else ""
+        prepared = prepared_pages.get(jobid)
+        is_manual = ((item["web"].get("submit_mode") or "auto") == "manual"
+                     or (prepared is not None and not prepared.is_closed()))
+        manual_result = is_manual if recovery_error is None else item["web"].get("submit_mode") == "manual"
+        async with locks.setdefault(account_id, asyncio.Lock()):
+            async with browser_slot(jobid, operator_action=operator_action):
+                ctx = await open_job_browser(token, account_id)
+                # 人工发送任务的页面可能还停在还没发消息的临时会话上；优先复用它，
+                # 这样用户在网页发送后 URL 已转成真实 /chat/<id> 时能一并记录下来。
+                if prepared is not None and not prepared.is_closed():
+                    page = prepared
+                    await bind_task_page(jobid, page)
+                    try:
+                        await page.bring_to_front()
+                    except Exception:
+                        pass
+                    await page.wait_for_timeout(800)
+                    try:
+                        live = (await read_state(page)).get("url") or ""
+                    except Exception:
+                        live = ""
+                    p = urlparse(live)
+                    trusted = (p.hostname in ("doubao.com", "www.doubao.com")
+                               or (os.getenv("DOUBAO_TEST_MODE") == "1"
+                                   and p.hostname in ("127.0.0.1", "localhost")))
+                    if live and trusted and CHAT_PAGE_URL.search(live) and not expected_session:
+                        url = live
+                        session_url, session_id = session_binding(url)
+                        with db() as c:
+                            c.execute(
+                                "UPDATE video_web_jobs SET web_page_url=?,session_url=?,"
+                                "session_id=? WHERE job_id=?",
+                                (url, session_url, session_id, jobid),
+                            )
+                else:
+                    validate_recall_url(item, url)
+                    prepared_pages.pop(jobid, None)
+                    page = await ctx.new_page()
+                    await bind_task_page(jobid, page)
+                    await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                    await page.wait_for_timeout(1500)
+                opened_at = asyncio.get_running_loop().time()
+                load_grace = float(os.getenv("DOUBAO_RECALL_LOAD_GRACE", "20"))
+                deadline = (asyncio.get_running_loop().time()
+                            + float(os.getenv("DOUBAO_RECALL_TIMEOUT", "900")))
+                raw_index = item["web"].get("result_card_index")
+                while asyncio.get_running_loop().time() < deadline:
+                    with db() as c:
+                        c.execute(
+                            "UPDATE video_web_jobs SET last_heartbeat_at=? "
+                            "WHERE job_id=?",
+                            (ts(), jobid),
+                        )
+                    state = await read_state(page)
+                    text = state.get("text") or ""
+                    if re.search(r"登录后才能|请先登录|扫码登录", text):
+                        raise ReviewNeeded("LOGIN_REQUIRED", "召回时发现账号需要重新登录")
+                    if re.search(r"人机验证|安全验证|验证码|captcha", text, re.I):
+                        raise ReviewNeeded("VERIFICATION_REQUIRED", "召回页面要求人工验证")
+                    if (
+                        not preserve_downloaded
+                        and int(state.get("videoCards") or 0) <= int(raw_index or 0)
+                    ):
+                        check_daily_video_quota(state)
+                    if await dismiss_blocking_dialogs(page):
+                        state = await read_state(page)
+                    if expected_session and session_binding(state.get("url"))[1] != expected_session:
+                        raise ReviewNeeded("RESULT_BINDING_MISSING", "当前网页与原任务会话不一致，请人工核对")
+                    if state["failed"]:
+                        raise ReviewNeeded("GENERATION_FAILED", "豆包页面明确显示生成失败")
+                    if state["awaitingConfirm"]:
+                        # 刚打开持久化会话时消息列表尚未水合，最后一条仍是历史的
+                        # “确认后开始生成”文案；不能在加载宽限期内据此判死。
+                        if asyncio.get_running_loop().time() - opened_at < load_grace:
+                            await adaptive_poll(page, opened_at)
+                            continue
+                        raise ReviewNeeded("CONFIRM_REQUIRED", "页面仍等待确认；召回不会自动补发确认消息")
+
+                    card_count = int(state.get("videoCards") or 0)
+                    card_index = int(raw_index) if raw_index is not None else None
+                    if card_index is None and card_count == 1:
+                        card_index = 0
+                        with db() as c:
+                            c.execute("UPDATE video_web_jobs SET result_card_index=0 WHERE job_id=?", (jobid,))
+                    if card_index is None and card_count > 1:
+                        raise ReviewNeeded("RESULT_BINDING_MISSING",
+                                           "旧任务缺少提交前卡片序号，且会话有多个视频，禁止猜测最后一个结果")
+                    if card_index is not None and card_count > card_index and not state["runningLast"]:
+                        target = (downloads / "library" / safe(item["project_id"]) / safe(item["episode_id"])
+                                  / safe(item["shot_id"] or jobid) / (jobid + ".mp4"))
+                        result = await download_result_video(
+                            page, set(state.get("videoUrls") or []), target,
+                            card_index=card_index, allow_known=True)
+                        path = result["output"]
+                        await finish_downloaded(
+                            jobid,
+                            "已关联人工发送后生成的视频并归档（无水印成片）" if manual_result
+                            else "按任务绑定的视频卡片召回并归档（无水印成片）",
+                            {"video_url": result["video_url"],
+                             "web_page_url": state.get("url") or url,
+                             "output": path},
+                            result_source="manual_web_link" if manual_result else "bound_web_recall",
+                            close_account_after=False)
+                        return page
+                    if not state["runningLast"] and card_count == 0:
+                        # 人工发送时操作者可能刚点过发送：最后一条助手消息会先说
+                        # “本次使用…生成”，此时应继续等卡片，而不是立即判失败。
+                        if is_manual and state.get("generationStarted"):
+                            await adaptive_poll(page, opened_at)
+                            continue
+                        # 刚打开会话时消息列表还在水合，卡片尚未挂载不能当成“没有结果”。
+                        if asyncio.get_running_loop().time() - opened_at < load_grace:
+                            await adaptive_poll(page, opened_at)
+                            continue
+                        hint = "；请先在豆包网页点击发送并等待生成" if is_manual else ""
+                        raise ReviewNeeded("RESULT_NOT_READY", "原会话尚未出现与任务绑定的视频结果" + hint)
+                    await adaptive_poll(page, opened_at)
+                raise ReviewNeeded("WAIT_TIMEOUT", "召回等待超时；保留额度未知状态，可稍后再次召回")
+
     async def recall_worker(jobid: str, account_id: str, token: str, preserve_downloaded: bool,
                             operator_action: bool):
         page = None
         download_succeeded = False
+        recovering_download = False
         daily_quota_exhausted = False
         try:
-            item = detail(jobid)
-            idle_close = idle_close_tasks.pop(account_id, None)
-            if idle_close is not None and not idle_close.done():
-                idle_close.cancel()
-            url = (item["web"].get("web_page_url") or "").strip()
-            prepared = prepared_pages.get(jobid)
-            is_manual = ((item["web"].get("submit_mode") or "auto") == "manual"
-                         or (prepared is not None and not prepared.is_closed()))
-            async with locks.setdefault(account_id, asyncio.Lock()):
-                async with browser_slot(jobid, operator_action=operator_action):
-                    ctx = await open_job_browser(token, account_id)
-                    # 人工发送任务的页面可能还停在还没发消息的临时会话上；优先复用它，
-                    # 这样用户在网页发送后 URL 已转成真实 /chat/<id> 时能一并记录下来。
-                    if prepared is not None and not prepared.is_closed():
-                        page = prepared
-                        await bind_task_page(jobid, page)
-                        try:
-                            await page.bring_to_front()
-                        except Exception:
-                            pass
-                        await page.wait_for_timeout(800)
-                        try:
-                            live = (await read_state(page)).get("url") or ""
-                        except Exception:
-                            live = ""
-                        p = urlparse(live)
-                        trusted = (p.hostname in ("doubao.com", "www.doubao.com")
-                                   or (os.getenv("DOUBAO_TEST_MODE") == "1"
-                                       and p.hostname in ("127.0.0.1", "localhost")))
-                        if live and trusted and CHAT_PAGE_URL.search(live):
-                            url = live
-                            session_url, session_id = session_binding(url)
-                            with db() as c:
-                                c.execute(
-                                    "UPDATE video_web_jobs SET web_page_url=?,session_url=?,"
-                                    "session_id=? WHERE job_id=?",
-                                    (url, session_url, session_id, jobid),
-                                )
-                    else:
-                        prepared_pages.pop(jobid, None)
-                        page = await ctx.new_page()
-                        await bind_task_page(jobid, page)
-                        await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                        await page.wait_for_timeout(1500)
-                    opened_at = asyncio.get_running_loop().time()
-                    load_grace = float(os.getenv("DOUBAO_RECALL_LOAD_GRACE", "20"))
-                    deadline = (asyncio.get_running_loop().time()
-                                + float(os.getenv("DOUBAO_RECALL_TIMEOUT", "900")))
-                    raw_index = item["web"].get("result_card_index")
-                    while asyncio.get_running_loop().time() < deadline:
-                        with db() as c:
-                            c.execute(
-                                "UPDATE video_web_jobs SET last_heartbeat_at=? "
-                                "WHERE job_id=?",
-                                (ts(), jobid),
-                            )
-                        state = await read_state(page)
-                        text = state.get("text") or ""
-                        if re.search(r"登录后才能|请先登录|扫码登录", text):
-                            raise ReviewNeeded("LOGIN_REQUIRED", "召回时发现账号需要重新登录")
-                        if re.search(r"人机验证|安全验证|验证码|captcha", text, re.I):
-                            raise ReviewNeeded("VERIFICATION_REQUIRED", "召回页面要求人工验证")
-                        if (
-                            not preserve_downloaded
-                            and int(state.get("videoCards") or 0) <= int(raw_index or 0)
-                        ):
-                            check_daily_video_quota(state)
-                        if await dismiss_blocking_dialogs(page):
-                            state = await read_state(page)
-                        if state["failed"]:
-                            raise ReviewNeeded("GENERATION_FAILED", "豆包页面明确显示生成失败")
-                        if state["awaitingConfirm"]:
-                            # 刚打开持久化会话时消息列表尚未水合，最后一条仍是历史的
-                            # “确认后开始生成”文案；不能在加载宽限期内据此判死。
-                            if asyncio.get_running_loop().time() - opened_at < load_grace:
-                                await adaptive_poll(page, opened_at)
-                                continue
-                            raise ReviewNeeded("CONFIRM_REQUIRED", "页面仍等待确认；召回不会自动补发确认消息")
-
-                        card_count = int(state.get("videoCards") or 0)
-                        card_index = int(raw_index) if raw_index is not None else None
-                        if card_index is None and card_count == 1:
-                            card_index = 0
-                            with db() as c:
-                                c.execute("UPDATE video_web_jobs SET result_card_index=0 WHERE job_id=?", (jobid,))
-                        if card_index is None and card_count > 1:
-                            raise ReviewNeeded("RESULT_BINDING_MISSING",
-                                               "旧任务缺少提交前卡片序号，且会话有多个视频，禁止猜测最后一个结果")
-                        if card_index is not None and card_count > card_index and not state["runningLast"]:
-                            target = (downloads / "library" / safe(item["project_id"]) / safe(item["episode_id"])
-                                      / safe(item["shot_id"] or jobid) / (jobid + ".mp4"))
-                            result = await download_result_video(
-                                page, set(state.get("videoUrls") or []), target,
-                                card_index=card_index, allow_known=True)
-                            path = result["output"]
-                            await finish_downloaded(
-                                jobid,
-                                "已关联人工发送后生成的视频并归档（无水印成片）" if is_manual
-                                else "按任务绑定的视频卡片召回并归档（无水印成片）",
-                                {"video_url": result["video_url"],
-                                 "web_page_url": state.get("url") or url,
-                                 "output": path},
-                                result_source="manual_web_link" if is_manual else "bound_web_recall",
-                                close_account_after=False)
-                            download_succeeded = True
-                            return
-                        if not state["runningLast"] and card_count == 0:
-                            # 人工发送时操作者可能刚点过发送：最后一条助手消息会先说
-                            # “本次使用…生成”，此时应继续等卡片，而不是立即判失败。
-                            if is_manual and state.get("generationStarted"):
-                                await adaptive_poll(page, opened_at)
-                                continue
-                            # 刚打开会话时消息列表还在水合，卡片尚未挂载不能当成“没有结果”。
-                            if asyncio.get_running_loop().time() - opened_at < load_grace:
-                                await adaptive_poll(page, opened_at)
-                                continue
-                            hint = "；请先在豆包网页点击发送并等待生成" if is_manual else ""
-                            raise ReviewNeeded("RESULT_NOT_READY", "原会话尚未出现与任务绑定的视频结果" + hint)
-                        await adaptive_poll(page, opened_at)
-                    raise ReviewNeeded("WAIT_TIMEOUT", "召回等待超时；保留额度未知状态，可稍后再次召回")
+            try:
+                page = await recall_bound_result(jobid, account_id, token, preserve_downloaded, operator_action)
+            except ReviewNeeded as error:
+                if preserve_downloaded or not can_resume_download(jobid, error):
+                    raise
+                recovering_download = True
+                page = await recall_bound_result(jobid, account_id, token, False, operator_action, error)
+            download_succeeded = True
         except ReviewNeeded as e:
             if preserve_downloaded:
                 emit(jobid, "downloaded", "重新下载失败，已保留原归档视频：" + e.message, code=e.code)
@@ -3919,7 +3990,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             release_recall(jobid, token)
             pending.pop(jobid, None)
             await release_account_slot_if_finished(jobid, account_id)
-            if daily_quota_exhausted:
+            if daily_quota_exhausted and not recovering_download:
                 await retry_after_daily_video_quota(jobid, account_id)
             if download_succeeded:
                 await cleanup_downloaded_browser(jobid, account_id, page=page)
@@ -3940,16 +4011,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 prepared_pages.pop(jobid, None)
             url = (item["web"].get("web_page_url") or "").strip()
             if not reusable:
-                if not url or not CHAT_PAGE_URL.search(url):
-                    if item["status"] == MANUAL_WAIT:
-                        raise HTTPException(409, "准备页面已关闭，且未记录具体会话；请在豆包历史记录中人工核对，"
-                                                 "并用“复查归档”导入视频")
-                    raise HTTPException(409, "该任务没有记录具体会话页，无法召回")
-                p = urlparse(url)
-                is_test_page = (os.getenv("DOUBAO_TEST_MODE") == "1" and p.scheme == "http"
-                                and p.hostname in ("127.0.0.1", "localhost"))
-                if not is_test_page and (p.scheme != "https" or p.hostname not in ("doubao.com", "www.doubao.com")):
-                    raise HTTPException(422, "任务网页不是受信任的豆包地址")
+                validate_recall_url(item, url)
             account_id = item.get("account_id")
             if not account_id:
                 raise HTTPException(409, "任务所属账号已删除")

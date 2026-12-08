@@ -987,6 +987,87 @@ def test_worker_exception_reselects_largest_quota_account_and_restarts_once(brid
         assert not bridge["failure_pages"][0].is_closed()
 
 
+@pytest.mark.parametrize(("source", "failure", "outcome"), [
+    ("worker", "DETAIL_SAVE_NOT_FOUND", "success"),
+    ("worker", "WAIT_TIMEOUT", "success"),
+    ("worker", "RESULT_URL_NOT_FOUND", "save_failed"),
+    ("worker", "DETAIL_SAVE_FAILED", "different_chat"),
+    ("recall", "DETAIL_SAVE_FAILED", "success"),
+    ("recall", "DETAIL_SAVE_FAILED", "save_failed"),
+])
+def test_download_recovery_uses_original_result_once(bridge, monkeypatch, source, failure, outcome):
+    url = "https://www.doubao.com/chat/recover-download"
+    submitted = []
+    downloads = []
+    bound_page = None
+
+    async def fail_after_submit(ctx, req, assets, target, status, page_url, binding, **callbacks):
+        nonlocal bound_page
+        submitted.append(req.account_id)
+        bound_page = await ctx.new_page()
+        await callbacks["on_review_page"](bound_page)
+        await binding(1)
+        await page_url(url)
+        await status("generating", "任务已提交")
+        raise web_api.ReviewNeeded(failure, "首次下载未完成")
+
+    async def read_result(page):
+        live_url = url + "-other" if outcome == "different_chat" else url
+        return {"url": live_url, "videoCards": 2, "videoUrls": [], "text": "",
+                "runningLast": False, "awaitingConfirm": False, "failed": False}
+
+    async def download(page, known_urls, target, *, card_index, allow_known):
+        downloads.append((page, card_index, allow_known))
+        if (source == "recall" and len(downloads) == 1) or outcome == "save_failed":
+            raise web_api.ReviewNeeded(failure, "保存失败")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"video")
+        return {"output": str(target), "video_url": url + "/video"}
+
+    monkeypatch.setattr(web_api, "perform", fail_after_submit)
+    monkeypatch.setattr(web_api, "read_state", read_result)
+    monkeypatch.setattr(web_api, "download_result_video", download)
+    with bridge["session"]() as client:
+        client.put("/api/settings/auto-switch-on-exception", json={"auto_switch_on_exception": True}).raise_for_status()
+        created = client.post("/api/v1/videos/generations", json={
+            "account_id": "account_1", "prompt": "下载恢复", "duration": 4, "auto_start": False,
+            "submit_mode": "auto",
+        })
+        created.raise_for_status()
+        job_id = created.json()["id"]
+        endpoint = f"/api/v1/videos/generations/{job_id}"
+        if source == "recall":
+            with application.db() as conn:
+                conn.execute("UPDATE jobs SET status='needs_review' WHERE id=?", (job_id,))
+                conn.execute("UPDATE video_web_jobs SET web_page_url=?,result_card_index=1 WHERE job_id=?",
+                             (url, job_id))
+            state = client.post(endpoint + "/download-result?confirm_review=true").json()
+        else:
+            client.post(endpoint + "/dispatch").raise_for_status()
+            state = _wait_status(client, job_id, {"downloaded", "needs_review"})
+        assert state["status"] == ("downloaded" if outcome == "success" else "needs_review"), state
+        assert state["account_id"] == "account_1"
+        assert state["web"]["recall_state"] == ""
+        assert state["web"]["operator_takeover"] == 0
+        assert submitted == (["account_1"] if source == "worker" else [])
+        page = bound_page if source == "worker" else downloads[0][0]
+        if outcome == "different_chat":
+            assert not downloads
+        else:
+            assert downloads == [(page, 1, True)] * (1 if source == "worker" else 2)
+        events = client.get(endpoint + "/events").json()
+        assert sum("自动恢复原任务流程" in event["message"] for event in events) == 1
+        assert state["quota"]["consumed_seconds"] == (4 if outcome == "success" else 0)
+        if outcome == "success":
+            assert state["video_path"] and state["web"]["quota_state"] == "consumed"
+            assert state["web"]["result_source"] == "bound_web_recall"
+        else:
+            expected_error = "RESULT_BINDING_MISSING" if outcome == "different_chat" else failure
+            assert state["web"]["error_code"] == expected_error and not state["video_path"]
+            assert state["web"]["web_page_url"] == url
+            assert not page.is_closed()
+
+
 @pytest.mark.parametrize("source", ["worker", "recall"])
 @pytest.mark.parametrize("replacement_available", [True, False])
 def test_daily_quota_exhaustion_requeues_on_another_account(
