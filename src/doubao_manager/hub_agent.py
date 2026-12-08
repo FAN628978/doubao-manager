@@ -1,6 +1,5 @@
 """Outbound Doubao Hub agent. The manager and its browser stay on loopback."""
 import argparse
-import base64
 import hashlib
 import asyncio
 import json
@@ -94,63 +93,6 @@ def retry_time(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
 
 
-# One second of 32x32 MPEG-4 video generated offline. Standalone agents need no media tools.
-SIMULATION_VIDEO = base64.b64decode(
-    "AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAA0Ftb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAD6AABAA"
-    "ABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    "AAAAAAAAAAACAAACa3RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQ"
-    "AAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAIAAAACAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAA"
-    "A+gAAAAAAAEAAAAAAeNtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAABAAFXEAAAAAAAtaGRscgAAAAAAAAAAdm"
-    "lkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAGObWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAc"
-    "ZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABTnN0YmwAAADqc3RzZAAAAAAAAAABAAAA2m1wNHYAAAAAAAAAAQAAAA"
-    "AAAAAAAAAAAAAAAAAAIAAgAEgAAABIAAAAAAAAAAETTGF2YzYwLjMxLjEwMiBtcGVnNAAAAAAAAAAAAAAAAAAY//8A"
-    "AABgZXNkcwAAAAADgICATwABAASAgIBBIBEAAAAAAw1AAAABEAWAgIAvAAABsAEAAAG1iRMAAAEAAAABIADEjYgADQ"
-    "EEBBRDAAABskxhdmM2MC4zMS4xMDIGgICAAQIAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAMNQAAAARAAAAAY"
-    "c3R0cwAAAAAAAAABAAAAAQAAQAAAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAEAAAABAAAAFHN0c3oAAAAAAAAAIgAAAA"
-    "EAAAAUc3RjbwAAAAAAAAABAAADbQAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAA"
-    "AAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjAuMTYuMTAwAAAACGZyZWUAAAAqbWRhdA"
-    "AAAbMAEAcAAAG2FgsYjbYYgmxtt+8AAMVGI22GIJsbbfs="
-)
-
-
-async def simulate_callback(request):
-    result = {"request_id":request["request_id"], "outcome":"unexpected", "http_status":None}
-    try:
-        target = hub_url(request["url"])
-        # Match the manager's multipart upload and proxy/TLS settings. Never forward Hub credentials.
-        async with asyncio.timeout(9), httpx.AsyncClient(timeout=7, follow_redirects=False) as client:
-            async with client.stream("POST", target, headers={"X-Doubao-Push-Token":request["token"]},
-                                     data={"duration":"1"}, files={"file":("hub-sample.mp4", SIMULATION_VIDEO, "video/mp4")}) as response:
-                code = result["http_status"] = response.status_code
-                content = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=4096):
-                    content.extend(chunk)
-                    if len(content) > 64 * 1024:
-                        return result
-        body = json.loads(content)
-        if not isinstance(body, dict):
-            return result
-        if not request["upload"] and code == 404 and body.get("code") == 404 and body.get("message") == "任务不存在":
-            result["outcome"] = "route_verified"
-        elif request["upload"] and code == 200 and body.get("code") == 200:
-            data = body.get("data")
-            if isinstance(data,dict) and data.get("id") == request["task_id"] and data.get("status") == "completed":
-                result["outcome"] = "completed"
-        elif body.get("code") == code and (
-            (code == 401 and body.get("message") == "结果回推令牌无效")
-            or (code == 404 and body.get("message") == "任务不存在")
-            or (code not in (401, 404) and code >= 400)
-        ):
-            result["outcome"] = "rejected"
-    except (httpx.TimeoutException, TimeoutError):
-        result["outcome"] = "timeout"
-    except httpx.RequestError:
-        result["outcome"] = "connection_error"
-    except (ValueError, UnicodeError):
-        pass
-    return result
-
-
 class Agent:
     def __init__(self, hub, local, state, name):
         self.hub, self.local, self.name = hub, local, name
@@ -160,7 +102,6 @@ class Agent:
         self.instance = self.get("instance") or secrets.token_hex(16)
         self.put("instance", self.instance)
         self.tasks = {}
-        self.simulation_receipt = None
         self.auto_accept = True
         self.auto_return = True
         self.last_heartbeat = 0
@@ -198,13 +139,9 @@ class Agent:
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             LOG.warning("本机管理工具暂不可用 (%s)", type(exc).__name__)
         response = await self.request(self.hub,"POST","/agent/heartbeat",json=dict(instance=self.instance,
-            name=self.name,capacity=limit,busy=busy,accepting=accepting,accounts=accounts,
-            can_simulate=True,simulation_receipt=self.simulation_receipt))
+            name=self.name,capacity=limit,busy=busy,accepting=accepting,accounts=accounts))
         self.last_heartbeat = time.time()
         self.center_paused = bool(response["paused"])
-        self.simulation_receipt = None
-        if response.get("simulation"):
-            self.simulation_receipt = await simulate_callback(response["simulation"])
         return accepting and not self.center_paused
 
     async def command(self, jid, path, missing=False):
