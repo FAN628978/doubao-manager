@@ -194,7 +194,7 @@ class Agent:
                 q = a["quota"]
                 identity = str(a.get("doubao_id") or "").strip()
                 accounts.append(dict(identity=hashlib.sha256(identity.encode()).hexdigest() if identity else "",
-                                     id=a["id"], name=a["name"], paused=bool(a["paused"] or q.get("manually_exhausted")),
+                                     doubao_id=identity, id=a["id"], name=a["name"], paused=bool(a["paused"] or q.get("manually_exhausted")),
                                      remaining=q["remaining_seconds"], limit=q["daily_limit_seconds"]))
             limit = caps["processing_limit"]
             busy = max(caps["active_processing"],stats["processing_running"]) + stats["pending"]
