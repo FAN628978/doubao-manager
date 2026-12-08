@@ -17,8 +17,6 @@
     if (fill) {
       el('hubAddress').value = data.hub_url;
       el('hubName').value = data.name;
-      el('hubKey').value = '';
-      el('hubKey').placeholder = data.has_key ? '已保存 · 留空继续使用' : '请输入节点密钥';
       el('hubAutoConnect').checked = data.auto_connect;
       el('hubAutoAccept').checked = data.auto_accept;
       el('hubAutoReturn').checked = data.auto_return;
@@ -27,7 +25,7 @@
   }
   function payload() {
     return {hub_url:el('hubAddress').value.trim(),name:el('hubName').value.trim(),
-      key:el('hubKey').value || null, auto_connect:el('hubAutoConnect').checked,
+      auto_connect:el('hubAutoConnect').checked,
       auto_accept:el('hubAutoAccept').checked, auto_return:el('hubAutoReturn').checked};
   }
   async function refresh(version) {
@@ -51,13 +49,13 @@
     if (type !== 'disconnect' && !el('hubForm').reportValidity()) return;
     busy=true; controls();
     const version=session;
-    el('hubFeedback').textContent = type === 'test' ? '正在验证地址和节点密钥…' : '处理中…';
+    el('hubFeedback').textContent = type === 'test' ? '正在测试节点连接…' : '处理中…';
     try {
       const data = await api('/api/hub/'+type, {method:type==='settings'?'PUT':'POST',
         body:type==='disconnect'?undefined:JSON.stringify(payload())});
       if (version !== session) return;
       if (type !== 'test') render(data,type!=='disconnect');
-      el('hubFeedback').textContent = {test:'测试通过，调度中心可达，节点密钥有效。',settings:'设置已保存。',
+      el('hubFeedback').textContent = {test:'测试通过，节点可免密钥连接调度中心。',settings:'设置已保存。',
         connect:'连接请求已发送。',disconnect:'已请求断开。'}[type];
     } catch (e) {
       if (version === session) el('hubFeedback').textContent=e.message;
@@ -71,7 +69,7 @@
     openModal('hubModal'); refresh(++session);
   });
   new MutationObserver(()=>{
-    if (!modal.classList.contains('show')) { clearTimeout(timer); session++; el('hubKey').value=''; }
+    if (!modal.classList.contains('show')) { clearTimeout(timer); session++; }
   }).observe(modal,{attributes:true,attributeFilter:['class']});
   el('hubForm').addEventListener('submit',e=>{e.preventDefault(); action('settings');});
   for (const [id,type] of [['hubTest','test'],['hubConnect','connect'],['hubDisconnect','disconnect']]) {

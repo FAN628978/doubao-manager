@@ -24,6 +24,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 
+from ..hub_agent import callback_headers
 from ..hub_control import allow_auto_return, allowed_callback, inherit_callback
 from .automation import *
 from .config import (
@@ -623,6 +624,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         expected = os.environ.get("DOUBAO_LOCAL_API_KEY", "")
         if expected and key != expected: raise HTTPException(401, "API Key 无效")
 
+    @app.get("/api/v1/doubao-capabilities")
+    def doubao_capabilities(x_api_key: Optional[str] = Header(None)):
+        auth(x_api_key)
+        return {"keyless_callback": True}
+
     def local_submit_mode() -> str:
         with db() as c:
             row = c.execute(
@@ -1197,7 +1203,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "FROM video_web_jobs WHERE job_id=?",
                 (jobid,),
             ).fetchone()
-        if not push or not push["result_push_url"] or not push["result_push_token"]:
+        if not push or not push["result_push_url"]:
             return False
 
         if not allowed_callback(base, jobid, push["result_push_url"], push["result_push_token"]):
@@ -1217,7 +1223,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ) as client:
                 response = await client.post(
                     push["result_push_url"],
-                    headers={"X-Doubao-Push-Token": push["result_push_token"]},
+                    headers=callback_headers(push["result_push_token"]),
                     data={"status": "canceled", "error_code": USER_CANCELED},
                 )
             if not response.is_success:
@@ -1276,7 +1282,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 quota = quota_summary(c, account_id) if account_id else None
                 if not push:
                     return
-                configured = bool(push["result_push_url"] and push["result_push_token"])
+                configured = bool(push["result_push_url"])
                 if push["result_pushed_at"]:
                     c.execute(
                         "UPDATE video_web_jobs SET delivery_state='delivered',"
@@ -4077,7 +4083,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "delivery_attempts FROM video_web_jobs WHERE job_id=?",
                 (jobid,),
             ).fetchone()
-        if not push or not push["result_push_url"] or not push["result_push_token"]:
+        if not push or not push["result_push_url"]:
             raise HTTPException(409, "该任务不是由支持回推的 H3 服务提交，无法推送")
 
         if not allowed_callback(base, jobid, push["result_push_url"], push["result_push_token"]):
@@ -4101,7 +4107,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 with video_path.open("rb") as video:
                     response = await client.post(
                         push["result_push_url"],
-                        headers={"X-Doubao-Push-Token": push["result_push_token"]},
+                        headers=callback_headers(push["result_push_token"]),
                         data={"duration": str(push["duration"] or "")},
                         files={"file": (video_path.name, video, "video/mp4")},
                     )

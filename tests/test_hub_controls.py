@@ -11,14 +11,14 @@ from doubao_manager import hub_agent
 from doubao_manager.hub_control import HubControl, Settings, allow_auto_return
 
 
-def test_probe_and_settings_preserve_secrets_and_instance(tmp_path, monkeypatch):
+def test_keyless_probe_and_settings_preserve_instance(tmp_path, monkeypatch):
     monkeypatch.setenv("DOUBAO_HUB_AGENT_DIR",str(tmp_path))
     ctl = HubControl(tmp_path)
     old = dict(hub="http://localhost:8770",key="node-secret",name="Old",ssh_target="lzg",local_key="local")
     hub_agent.write_json(ctl.path,old)
     verified = []
     async def probe(cfg):
-        verified.append(cfg["key"])
+        verified.append(cfg["hub_url"])
     monkeypatch.setattr(ctl,"probe",probe)
     monkeypatch.setattr(ctl,"start",lambda:None)
     opts = Settings(hub=old["hub"],auto_accept=False)
@@ -26,18 +26,17 @@ def test_probe_and_settings_preserve_secrets_and_instance(tmp_path, monkeypatch)
     assert hub_agent.read_json(ctl.path)==old
     data = asyncio.run(ctl.connect(opts))
     assert data["name"]==socket.gethostname() and data["state"]=="connecting"
-    assert data["has_key"] and "secret" not in json.dumps(data) and "local_key" not in data
+    assert "key" not in data and "secret" not in json.dumps(data) and "local_key" not in data
     saved = hub_agent.read_json(ctl.path)
     assert saved["hub_url"]==old["hub"] and "hub" not in saved
-    assert "ssh_target" not in saved and saved["local_key"]=="local"
+    assert "key" not in saved and "ssh_target" not in saved and saved["local_key"]=="local"
     assert not saved["auto_accept"]
-    with pytest.raises(HTTPException):
-        ctl.merged(Settings(hub="https://different.example"))
-    assert verified==["node-secret","node-secret"]
+    assert verified==[old["hub"],old["hub"]]
+    assert hub_agent.journal_path(saved,tmp_path)==tmp_path/"agent.sqlite3"
     for url in ["http://100.64.1.2:9011","http://192.168.2.1:8812","https://example.org:91/path","http://example.org"]:
-        candidate=Settings(hub_url=url,key="node-secret")
+        candidate=Settings(hub_url=url)
         assert ctl.merged(candidate)["hub_url"]==url
-        assert hub_agent.journal_path(ctl.merged(candidate),tmp_path)==tmp_path/"agent.sqlite3"
+        assert hub_agent.journal_path(ctl.merged(candidate),tmp_path)!=tmp_path/"agent.sqlite3"
     hb = time.time()
     hub_agent.write_json(tmp_path/"agent-runtime.json",dict(state="connected",updated=hb,last_heartbeat=hb,command=saved["command_id"]))
     assert ctl.status()["state"]=="connected"

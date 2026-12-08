@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import sqlite3
@@ -14,7 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import AliasChoices, BaseModel, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, Field
 
 from . import hub_agent
 
@@ -48,21 +49,22 @@ def allow_auto_return(base_dir, jid, idem, url="", token=""):
         return True
     if idem and matching_journal(root,"idem:"+jid,idem):
         return False
-    return not url or not token or not matching_journal(root,"callback:"+jid,hub_agent.callback_digest(url,token))
+    return not url or not matching_journal(root,"callback:"+jid,hub_agent.callback_digest(url,token))
 
 
 def allowed_callback(base_dir, jid, url, token):
     try:
-        hub_agent.hub_url(url)
+        hub_agent.validate_callback(url)
     except ValueError:
         return False
-    if urlsplit(url).hostname in ("localhost","127.0.0.1","::1"):
+    parsed = urlsplit(url)
+    if parsed.hostname in ("localhost","127.0.0.1","::1") and (token or re.fullmatch(r"/api/v1/doubao-results/[1-9][0-9]*",parsed.path)):
         return True
     return bool(matching_journal(directory(base_dir), "callback:"+jid, hub_agent.callback_digest(url,token)))
 
 
 def inherit_callback(base_dir, parent, child, url, token):
-    if url and token:
+    if url:
         digest = hub_agent.callback_digest(url,token)
         journal = matching_journal(directory(base_dir),"callback:"+parent,digest)
         if journal:
@@ -77,7 +79,6 @@ def inherit_callback(base_dir, parent, child, url, token):
 class Settings(BaseModel):
     hub_url: str = Field(min_length=1,max_length=2048,validation_alias=AliasChoices("hub_url","hub"))
     name: str = Field(default="",max_length=100)
-    key: SecretStr | None = None
     auto_connect: bool = True
     auto_accept: bool = True
     auto_return: bool = True
@@ -109,6 +110,7 @@ class HubControl:
         cfg = hub_agent.read_json(self.path)
         cfg.setdefault("hub_url",cfg.pop("hub", ""))
         cfg.pop("ssh_target", None)
+        cfg.pop("key", None)
         cfg.setdefault("name",socket.gethostname())
         cfg.setdefault("auto_connect",True)
         cfg.setdefault("auto_accept",not cfg.get("observe_only",False))
@@ -129,7 +131,7 @@ class HubControl:
         elif state == "reconnecting" and time.time()-live.get("updated",0)>60:
             state = "offline"
         return {**{k:cfg[k] for k in ("hub_url","name","auto_connect","auto_accept","auto_return")},
-                "has_key":bool(cfg.get("key")), "state":state,
+                "state":state,
                 "last_heartbeat":live.get("last_heartbeat") or None,
                 "error":live.get("error","") if state=="reconnecting" else "",
                 "center_paused":state=="connected" and live.get("center_paused",False)}
@@ -140,14 +142,9 @@ class HubControl:
             address = hub_agent.hub_url(settings.hub_url)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
-        key = settings.key.get_secret_value().strip() if settings.key else ""
-        if not key and address == old["hub_url"].rstrip("/"):
-            key = old.get("key","")
-        if not key or len(key)>256 or not key.isascii() or not key.isprintable():
-            raise HTTPException(422,"请填写该调度中心签发的节点授权密钥")
-        return {**old,**settings.model_dump(exclude={"key"}),"hub_url":address,"key":key,
+        return {**old,**settings.model_dump(),"hub_url":address,
                 "journal_hub":old.get("journal_hub",(old["hub_url"] or address).rstrip("/")),
-                "journal_scope":old.get("journal_scope",old["hub_url"]) if old.get("key")==key else address,
+                "journal_scope":old.get("journal_scope",address) if old["hub_url"].rstrip("/")==address else address,
                 "name":settings.name.strip() or socket.gethostname(),"observe_only":False}
 
     async def probe(self, cfg):
@@ -156,11 +153,11 @@ class HubControl:
                 r = await client.get("/health")
                 if r.status_code != 200 or r.json().get("service")!="doubao-hub":
                     raise HTTPException(422,"该地址没有返回调度中心健康状态")
-                r = await client.get("/agent/work",headers={"X-API-Key":cfg["key"]})
+                r = await client.get("/agent/connection-test")
                 if r.status_code in (401,403):
-                    raise HTTPException(401,"节点授权密钥无效，请使用电脑节点密钥")
-                if r.status_code!=200 or not isinstance(r.json(),list):
-                    raise HTTPException(502,"节点授权接口响应异常")
+                    raise HTTPException(403,"该来源未启用节点免密钥连接")
+                if r.status_code!=200 or r.json().get("ok") is not True:
+                    raise HTTPException(502,"节点连接测试接口响应异常")
         except (httpx.HTTPError,ValueError,AttributeError) as exc:
             raise HTTPException(502,"无法连接调度中心，请检查地址和网络") from exc
 
@@ -193,7 +190,7 @@ class HubControl:
     def startup(self):
         try:
             cfg = self.config()
-            if cfg.get("auto_connect") and cfg.get("key"):
+            if cfg.get("auto_connect") and cfg.get("hub_url"):
                 self.start()
         except (OSError, ValueError):
             logging.getLogger(__name__).exception("Hub Agent startup failed")

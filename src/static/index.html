@@ -185,8 +185,7 @@
   <form id="hubForm"><div class="modal-body">
     <div class="hub-connection"><strong id="hubState" aria-live="polite">读取中…</strong><span>最近心跳 <time id="hubHeartbeat">—</time></span></div>
     <div class="field"><label for="hubAddress">服务器地址</label><input id="hubAddress" type="url" required maxlength="2048" placeholder="http:// 或 https://" autocomplete="off"></div>
-    <div class="field-row"><div class="field"><label for="hubName">节点名称</label><input id="hubName" maxlength="100" placeholder="默认使用电脑名称"></div>
-    <div class="field"><label for="hubKey">连接密钥</label><input id="hubKey" type="password" maxlength="256" autocomplete="new-password" placeholder="请输入节点密钥"></div></div>
+    <div class="field"><label for="hubName">节点名称</label><input id="hubName" maxlength="100" placeholder="默认使用电脑名称"></div>
     <div class="hub-switches"><div class="setting-card"><div class="setting-card-title"><label for="hubAutoConnect">自动连接</label><label class="switch-control"><input id="hubAutoConnect" type="checkbox" aria-label="自动连接"><span class="switch-track" aria-hidden="true"></span></label></div><small>启动时连接调度中心</small></div>
     <div class="setting-card"><div class="setting-card-title"><label for="hubAutoAccept">自动接单</label><label class="switch-control"><input id="hubAutoAccept" type="checkbox" aria-label="自动接单"><span class="switch-track" aria-hidden="true"></span></label></div><small>领取新的调度中心任务</small></div>
     <div class="setting-card"><div class="setting-card-title"><label for="hubAutoReturn">自动回传</label><label class="switch-control"><input id="hubAutoReturn" type="checkbox" aria-label="自动回传"><span class="switch-track" aria-hidden="true"></span></label></div><small>归档后直传 MyH3，失败后重试</small></div></div>

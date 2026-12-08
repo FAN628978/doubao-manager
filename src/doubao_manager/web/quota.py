@@ -206,7 +206,7 @@ def recover_interrupted_jobs(db, base_dir=None):
                     (stamp, stamp, row["id"]),
                 )
                 if (row["submit_mode"] == "auto" and row["result_push_url"]
-                        and row["result_push_token"] and not row["result_pushed_at"]
+                        and not row["result_pushed_at"]
                         and row["delivery_state"] in ("", "not_requested")):
                     c.execute(
                         "UPDATE video_web_jobs SET delivery_state='pending',"

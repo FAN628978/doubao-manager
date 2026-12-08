@@ -6,6 +6,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import re
 import secrets
 import socket
 import sqlite3
@@ -30,7 +31,18 @@ def config_hub_url(config):
 
 
 def callback_digest(url, token):
-    return hashlib.sha256((url + "\0" + token).encode("utf-8")).hexdigest()
+    return hashlib.sha256((url + "\0" + (token or "")).encode("utf-8")).hexdigest()
+
+
+def callback_headers(token):
+    return {"X-Doubao-Push-Token":token} if token else {}
+
+
+def validate_callback(url):
+    address, sep, query = url.partition("?")
+    if sep and not re.fullmatch(r"h3_execution=[0-9]+", query):
+        raise ValueError("回传执行版本无效")
+    hub_url(address)
 
 LOG = logging.getLogger("hub-agent")
 
@@ -101,6 +113,7 @@ class Agent:
         self.store.execute("CREATE TABLE IF NOT EXISTS journal(k TEXT PRIMARY KEY,v TEXT)")
         self.instance = self.get("instance") or secrets.token_hex(16)
         self.put("instance", self.instance)
+        self.hub.headers["X-Node-Instance"] = self.instance
         self.tasks = {}
         self.auto_accept = True
         self.auto_return = True
@@ -174,7 +187,7 @@ class Agent:
 
     async def create(self, jid, payload):
         form = payload["fields"]
-        self.put("callback:"+jid,callback_digest(form["result_push_url"],form["result_push_token"]))
+        self.put("callback:"+jid,callback_digest(form["result_push_url"],form.get("result_push_token")))
         files = []
         for asset in payload["assets"]:
             res = await self.hub.get(f"/agent/jobs/{jid}/assets/{asset['seq']}")
@@ -238,10 +251,10 @@ class Agent:
         else:
             p = await self.request(self.hub,"GET",f"/agent/jobs/{jid}")
             f = p["fields"]
-            hub_url(f["result_push_url"])
+            validate_callback(f["result_push_url"])
             # Use a separate client so the manager's API key never goes to the callback.
             async with httpx.AsyncClient(trust_env=False,timeout=20) as callback:
-                resp = await callback.post(f["result_push_url"],headers={"X-Doubao-Push-Token":f["result_push_token"]},
+                resp = await callback.post(f["result_push_url"],headers=callback_headers(f.get("result_push_token")),
                     data={"status":"failed","error_code":code,"error_message":"操作者已确认任务失败"})
                 resp.raise_for_status()
         self.put(k,{"done":True})
@@ -280,7 +293,7 @@ class Agent:
                 idem = payload["fields"]["idempotency_key"]
                 if web.get("idempotency_key") == idem:
                     f = payload["fields"]
-                    self.put("callback:"+jid,callback_digest(f["result_push_url"],f["result_push_token"]))
+                    self.put("callback:"+jid,callback_digest(f["result_push_url"],f.get("result_push_token")))
                     self.put("idem:"+jid,idem)
             if web.get("idempotency_key") != idem:
                 await self.report(jid,status="needs_review",error_code="LOCAL_ID_CONFLICT",
@@ -365,11 +378,11 @@ async def controlled_run(path, once=False, observe_only=False):
     try:
         while True:
             config = read_json(path)
-            current = (hub_url(config_hub_url(config)),config.get("key",""),config.get("local_key") or os.getenv("DOUBAO_LOCAL_API_KEY",""))
+            current = (hub_url(config_hub_url(config)),config.get("local_key") or os.getenv("DOUBAO_LOCAL_API_KEY",""))
             if identity != current:
                 await close_clients()
-                hub = httpx.AsyncClient(base_url=current[0],headers={"X-API-Key":current[1]},trust_env=False,timeout=12)
-                local = httpx.AsyncClient(base_url=manager_url(),headers={"X-API-Key":current[2]},trust_env=False,timeout=15)
+                hub = httpx.AsyncClient(base_url=current[0],trust_env=False,timeout=12)
+                local = httpx.AsyncClient(base_url=manager_url(),headers={"X-API-Key":current[1]} if current[1] else {},trust_env=False,timeout=15)
                 agent = Agent(hub,local,journal_path(config,path.parent),config.get("name") or socket.gethostname())
                 if identity is not None:
                     last_heartbeat = 0
@@ -408,7 +421,7 @@ async def controlled_run(path, once=False, observe_only=False):
                 except (httpx.HTTPError,ValueError,KeyError) as exc:
                     last_heartbeat = agent.last_heartbeat or last_heartbeat
                     code = exc.response.status_code if isinstance(exc,httpx.HTTPStatusError) else None
-                    message = {401:"节点授权密钥无效",409:"节点授权冲突，请检查安装实例"}.get(code,"调度中心暂不可用")
+                    message = {401:"此节点来源未启用免密钥连接",409:"节点实例绑定冲突"}.get(code,"调度中心暂不可用")
                     publish("reconnecting",message)
                     retry_at = time.monotonic()+delay
                     delay = min(delay*2,30)
