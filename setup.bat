@@ -19,7 +19,7 @@ if not exist ".venv\Scripts\python.exe" (
   if errorlevel 1 goto :fail
 )
 
-uv.exe pip install --python ".venv\Scripts\python.exe" -r requirements.txt
+uv.exe pip install --python ".venv\Scripts\python.exe" --default-index "https://pypi.tuna.tsinghua.edu.cn/simple" -r requirements.txt
 if errorlevel 1 goto :fail
 ".venv\Scripts\python.exe" scripts\install_chrome.py --if-missing
 if errorlevel 1 goto :fail
