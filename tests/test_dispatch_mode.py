@@ -1195,6 +1195,32 @@ def test_timer_enabled_still_queues_manual_job_at_creation(bridge):
     assert not client.get(f"/api/v1/videos/generations/{job_id}").json()["web"]["dispatched_at"]
 
 
+@pytest.mark.parametrize("timer_enabled", [False, True])
+def test_agent_auto_start_waits_for_local_dispatch(bridge, timer_enabled):
+    timer_url = "/api/settings/next-task-timer"
+    form = {"prompt": "等待本机放行", "auto_start": "true", "submit_mode": "auto",
+            "idempotency_key": "agent-queued-job"}
+    with bridge["session"]() as client:
+        timer = client.patch(timer_url, json={"enabled": timer_enabled, "interval_seconds": 1}).json()
+        created = client.post("/api/v1/videos", data=form)
+        assert created.status_code == 202, created.text
+        job_id = created.json()["job_id"]
+        assert client.post("/api/v1/videos", data=form).json()["job_id"] == job_id
+        job = client.get(f"/api/v1/videos/generations/{job_id}").json()
+        assert job["status"] == "queued" and not job["web"]["dispatched_at"]
+        assert client.get(timer_url).json() == timer
+        assert not bridge["started"]
+
+        if timer_enabled:
+            loop = client.portal.start_task_soon(client.app.state.video_next_task_timer)
+            try:
+                job = _wait_status(client, job_id, set(web_api.ACTIVE))
+                assert job["web"]["dispatched_at"]
+                assert client.get(timer_url).json()["revision"] > timer["revision"]
+            finally:
+                loop.cancel()
+
+
 def test_manual_dispatch_can_start_automatic_execution(bridge):
     client = bridge["client"]
     _set_mode(client, "auto")

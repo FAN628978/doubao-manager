@@ -345,6 +345,13 @@
     }
 
 .hub-modal { width:min(570px, 94vw); }
+.hub-actions,.hub-accept { display:inline-flex; align-items:center; gap:8px; white-space:nowrap; }
+.hub-accept { font-size:12px; cursor:pointer; }
+.hub-accept input:disabled + .switch-track { opacity:.5; }
+@media(max-width:650px) {
+  .topbar { height:auto; min-height:60px; padding-block:8px; flex-wrap:wrap; }
+  .top-actions { flex-wrap:wrap; gap:6px; }
+}
 .hub-connection { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:18px; padding:12px 14px; border:1px solid var(--line,#303b49); border-radius:9px; }
 .hub-connection span,.hub-switches small { color:var(--muted,#98a5b7); font-size:12px; }
 .hub-connection .online { color:#68d6ae; }

@@ -1,6 +1,40 @@
 (() => {
   const el = id => document.getElementById(id);
   const modal = el('hubModal');
+  const autoAccept = el('hubAutoAccept');
+  let acceptBusy = false;
+  async function loadAutoAccept() {
+    if (acceptBusy) return;
+    acceptBusy = true;
+    autoAccept.disabled = true;
+    try {
+      const data = await api('/api/hub/status');
+      autoAccept.checked = data.auto_accept;
+      autoAccept.disabled = false;
+      autoAccept.closest('label').title = '领取新的调度中心任务';
+    } catch (e) {
+      autoAccept.closest('label').title = e.message;
+    } finally {
+      acceptBusy = false;
+    }
+  }
+  autoAccept.addEventListener('change', async () => {
+    const enabled = autoAccept.checked;
+    acceptBusy = true;
+    autoAccept.disabled = true;
+    try {
+      const data = await api('/api/hub/auto-accept', {
+        method:'PUT', body:JSON.stringify({auto_accept:enabled})
+      });
+      autoAccept.checked = data.auto_accept;
+    } catch (e) {
+      autoAccept.checked = !enabled;
+      toast(e.message, true);
+    } finally {
+      acceptBusy = false;
+      autoAccept.disabled = false;
+    }
+  });
   const labels = {connected:'已连接', connecting:'正在连接', reconnecting:'正在重连',
     disconnected:'已断开', disconnecting:'正在断开', offline:'节点离线',
     removed:'接入已停用', pending_approval:'等待审批'};
@@ -23,7 +57,6 @@
       el('hubAddress').value = data.hub_url;
       el('hubName').value = data.name;
       el('hubAutoConnect').checked = data.auto_connect;
-      el('hubAutoAccept').checked = data.auto_accept;
       el('hubAutoReturn').checked = data.auto_return;
     }
     controls();
@@ -31,7 +64,7 @@
   function payload() {
     return {hub_url:el('hubAddress').value.trim(),name:el('hubName').value.trim(),
       auto_connect:el('hubAutoConnect').checked,
-      auto_accept:el('hubAutoAccept').checked, auto_return:el('hubAutoReturn').checked};
+      auto_return:el('hubAutoReturn').checked};
   }
   async function refresh(version) {
     if (version !== session || !modal.classList.contains('show')) return;
@@ -78,6 +111,8 @@
     el('hubFeedback').textContent=''; el('hubState').textContent='读取中…'; el('hubHeartbeat').textContent='—';
     openModal('hubModal'); refresh(++session);
   });
+  loadAutoAccept();
+  window.addEventListener('focus', loadAutoAccept);
   new MutationObserver(()=>{
     if (!modal.classList.contains('show')) { clearTimeout(timer); session++; }
   }).observe(modal,{attributes:true,attributeFilter:['class']});

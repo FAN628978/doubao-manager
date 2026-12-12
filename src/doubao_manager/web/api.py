@@ -4593,7 +4593,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         idempotency_key: Optional[str] = Form(default=None),
         result_push_url: Optional[str] = Form(default=None),
         result_push_token: Optional[str] = Form(default=None),
-        auto_start: Optional[bool] = Form(default=None),
+        auto_start: Optional[bool] = Form(default=None, description="兼容旧调用，表单提交的新任务统一进入待处理"),
         submit_mode: Optional[str] = Form(default=None),
         reference: Optional[List[UploadFile]] = File(default=None),
         first_frame: Optional[UploadFile] = File(default=None),
@@ -4633,7 +4633,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                                shot_id=shot_name.strip() or shot_id, task_name=task_name,
                                first_frame_asset_id=first_id, last_frame_asset_id=last_id,
                                reference_asset_ids=ref_ids, idempotency_key=idempotency_key,
-                               auto_start=bool(auto_start),
+                               auto_start=False,
                                submit_mode=submit_mode, result_push_url=result_push_url,
                                result_push_token=result_push_token)
         except ValidationError as e:

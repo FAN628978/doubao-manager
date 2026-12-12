@@ -19,7 +19,12 @@
     <div class="side-bottom"><div class="local-chip"><strong><i class="dot"></i><span>本机服务运行中</span></strong><p>数据保存在当前电脑<br>默认不向外网开放</p></div></div>
   </aside>
   <main class="main">
-    <header class="topbar"><div class="crumb">LOCAL WORKSPACE <span style="color:#3d4654;padding:0 8px">/</span> <strong id="crumbName">工作概览</strong></div><div class="top-actions"><div class="api-status"><i class="dot"></i>本地 API 已连接</div><button class="btn small" id="hubOpen" type="button">调度中心</button><button class="btn small" onclick="openSubmitModeSettings()">任务设置</button><button class="btn small" onclick="window.open('/docs','_blank')">API 文档 ↗</button></div></header>
+    <header class="topbar"><div class="crumb">LOCAL WORKSPACE <span style="color:#3d4654;padding:0 8px">/</span> <strong id="crumbName">工作概览</strong></div><div class="top-actions"><div class="api-status"><i class="dot"></i>本地 API 已连接</div>
+      <div class="hub-actions">
+        <label class="hub-accept" title="领取新的调度中心任务">自动接单<span class="switch-control"><input id="hubAutoAccept" type="checkbox" role="switch" disabled><span class="switch-track" aria-hidden="true"></span></span></label>
+        <button class="btn small" id="hubOpen" type="button">调度中心</button>
+      </div>
+      <button class="btn small" onclick="openSubmitModeSettings()">任务设置</button><button class="btn small" onclick="window.open('/docs','_blank')">API 文档 ↗</button></div></header>
     <div class="page">
       <section class="view" id="view-overview">
         <div class="page-head"><div><div class="eyebrow">CONTROL CENTER / 01</div><h1>账号与分镜工作台</h1><div class="sub">集中管理本机浏览器账号档案、分镜任务与生成文件。账号登录和平台提交由你在浏览器中确认。</div></div><div class="actions"><button class="btn" onclick="openModal('jobModal')">＋ 新建分镜任务</button><button class="btn primary" onclick="createAccountDirect(this)">＋ 添加账号档案</button></div></div>
@@ -187,7 +192,6 @@
     <div class="field"><label for="hubAddress">服务器地址</label><input id="hubAddress" type="url" required maxlength="2048" placeholder="http:// 或 https://" autocomplete="off"></div>
     <div class="field"><label for="hubName">节点名称</label><input id="hubName" maxlength="100" placeholder="默认使用电脑名称"></div>
     <div class="hub-switches"><div class="setting-card"><div class="setting-card-title"><label for="hubAutoConnect">自动连接</label><label class="switch-control"><input id="hubAutoConnect" type="checkbox" aria-label="自动连接"><span class="switch-track" aria-hidden="true"></span></label></div><small>启动时连接调度中心</small></div>
-    <div class="setting-card"><div class="setting-card-title"><label for="hubAutoAccept">自动接单</label><label class="switch-control"><input id="hubAutoAccept" type="checkbox" aria-label="自动接单"><span class="switch-track" aria-hidden="true"></span></label></div><small>领取新的调度中心任务</small></div>
     <div class="setting-card"><div class="setting-card-title"><label for="hubAutoReturn">自动回传</label><label class="switch-control"><input id="hubAutoReturn" type="checkbox" aria-label="自动回传"><span class="switch-track" aria-hidden="true"></span></label></div><small>归档后直传 MyH3，失败后重试</small></div></div>
     <div id="hubFeedback" role="status"></div>
   </div><div class="modal-foot"><button type="button" class="btn" id="hubTest">测试连接</button><button type="button" class="btn" id="hubDisconnect">断开</button><button type="submit" class="btn" id="hubSave">保存</button><button type="button" class="btn primary" id="hubConnect">连接</button></div></form>

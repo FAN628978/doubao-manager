@@ -162,6 +162,18 @@ def test_keyless_probe_and_settings_preserve_instance(tmp_path, monkeypatch):
     assert ctl.status()["last_heartbeat"]==hb
 
 
+def test_auto_accept_can_be_set_before_hub_setup_and_survives_modal_save(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOUBAO_HUB_AGENT_DIR", str(tmp_path))
+    ctl = HubControl(tmp_path)
+    asyncio.run(ctl.set_auto_accept(False))
+    assert hub_agent.read_json(ctl.path) == {"auto_accept": False}
+    saved = asyncio.run(ctl.save(Settings(hub_url="http://hub", auto_return=False)))
+    assert not saved["auto_accept"]
+    before = hub_agent.read_json(ctl.path)
+    asyncio.run(ctl.set_auto_accept(True))
+    assert hub_agent.read_json(ctl.path) == {**before, "auto_accept": True}
+
+
 def test_switches_gate_only_hub_work(tmp_path,monkeypatch):
     monkeypatch.setenv("DOUBAO_HUB_AGENT_DIR",str(tmp_path))
     def local(r):

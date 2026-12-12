@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import AliasChoices, BaseModel, Field
 
 from . import hub_agent
@@ -122,6 +122,7 @@ class HubControl:
         self.router.add_api_route("/status",self.status,methods=["GET"])
         self.router.add_api_route("/test",self.test,methods=["POST"])
         self.router.add_api_route("/settings",self.save,methods=["PUT"])
+        self.router.add_api_route("/auto-accept",self.set_auto_accept,methods=["PUT"])
         self.router.add_api_route("/connect",self.connect,methods=["POST"])
         self.router.add_api_route("/reapply",self.reapply,methods=["POST"])
         self.router.add_api_route("/disconnect",self.disconnect,methods=["POST"])
@@ -165,6 +166,7 @@ class HubControl:
         old_address = old["hub_url"].rstrip("/")
         same_hub = hub_agent.secure_service_url(old_address) == address
         return {**old,**settings.model_dump(),"hub_url":address,
+                "auto_accept":settings.auto_accept if "auto_accept" in settings.model_fields_set else old["auto_accept"],
                 "journal_hub":old.get("journal_hub",(old["hub_url"] or address).rstrip("/")),
                 "journal_scope":old.get("journal_scope",old_address) if same_hub else address,
                 "name":settings.name.strip() or socket.gethostname(),"observe_only":False}
@@ -259,6 +261,15 @@ class HubControl:
             cfg = self.merged(settings)
             hub_agent.write_json(self.path,cfg)
             return self.status()
+
+    async def set_auto_accept(self, auto_accept: bool = Body(embed=True)):
+        async with self.lock:
+            cfg = hub_agent.read_json(self.path)
+            cfg["auto_accept"] = auto_accept
+            if auto_accept and cfg.get("observe_only"):
+                cfg["observe_only"] = False
+            hub_agent.write_json(self.path,cfg)
+            return {"auto_accept":auto_accept}
 
     async def connect(self, settings: Settings):
         async with self.lock:

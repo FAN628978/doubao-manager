@@ -104,8 +104,8 @@ Content-Type: multipart/form-data
 | `shot_name` | string | 可选 | 空 | 镜头名称，≤120 字 |
 | `task_name` | string | 可选 | 空 | 调用方显示名称，≤160 字；H3 使用统一格式 `项目 / 集数 / 镜头`，不参与生成幂等指纹 |
 | `idempotency_key` | string | 可选 | 空 | 幂等键，1～128 字；重复调用不会重复建单 |
-| `auto_start` | bool | 可选 | `false` | `true` 建单后直接进入调度；`false` 先排队，等待全局定时或用 `/generations/{id}/dispatch` 放行（或 `/start`）。为兼容旧调用，显式同时传 `submit_mode=manual` 时仍只排队 |
-| `submit_mode` | string | 可选 | 本地“自动执行”设置（默认关闭） | `auto`：进入调度后脚本自动点击发送并完成后续流程；`manual`：进入调度后只准备页面与素材，等待人工发送。`/dispatch` 只放行，不改变该值。H3 不传此字段，由本地管理台“任务设置”决定 |
+| `auto_start` | bool | 可选 | `false` | 兼容旧调用。无论取值，新任务都先进入「待处理」，沿用当前倒计时，等待本机定时或手动放行 |
+| `submit_mode` | string | 可选 | 本地“自动执行”设置（默认关闭） | 手动放行时，`auto` 表示脚本自动发送，`manual` 表示准备后等待人工发送。全局定时放行时自动执行 |
 
 自动任务下载归档后，如提交时同时提供 `result_push_url` 和 `result_push_token`，会自动把视频推送回服务器；推送失败只记录 `delivery_state=failed` 和下次建议重试时间，任务仍保持 `downloaded` 并保留本地归档视频，不会退回 `needs_review`。人工任务仍保留分步处理和手动推送流程。
 
@@ -146,7 +146,7 @@ Content-Type: multipart/form-data
 
 ### 3.6 人工发送（半自动，推荐给 H3 一类的外部调度）
 
-本地管理台选择“人工处理”后，“提交任务”和“按下发送键”会拆开。H3 只提交任务内容，不传 `submit_mode` 或 `auto_start`。整个流程是：
+本地管理台选择“人工处理”后，“提交任务”和“按下发送键”会拆开。H3 可以省略 `submit_mode` 以使用本机执行设置。
 
 ```
 H3/外部系统 POST 建单（模式由本地设置）        → status=queued（只排队，不打开浏览器）
@@ -376,7 +376,6 @@ def submit_reference_video(reference_paths, prompt, account_id=None,
         "project_name": project,
         "episode_name": episode,
         "shot_name": shot,
-        "auto_start": "true",
     }
     if account_id:
         data["account_id"] = account_id  # 留空则后端自动选账号
