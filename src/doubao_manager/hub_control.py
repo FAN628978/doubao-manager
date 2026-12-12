@@ -29,17 +29,18 @@ def directory(base_dir):
     return Path(base_dir) / "data" / "hub-agent"
 
 
-def matching_journal(root, key, value):
+def journal_matches(journal, key, value=None):
+    with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal'").fetchone():
+            return False
+        row = conn.execute("SELECT v FROM journal WHERE k=?", (key,)).fetchone()
+        return row is not None and (value is None or json.loads(row[0]) == value)
+
+
+def matching_journal(root, key, value=None):
     for journal in root.glob("agent*.sqlite3"):
-        conn = sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)
-        try:
-            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal'").fetchone():
-                continue
-            row = conn.execute("SELECT v FROM journal WHERE k=?", (key,)).fetchone()
-            if row and json.loads(row[0]) == value:
-                return journal
-        finally:
-            conn.close()
+        if journal_matches(journal, key, value):
+            return journal
     return None
 
 
@@ -53,15 +54,32 @@ def allow_auto_return(base_dir, jid, idem, url="", token=""):
     return not url or not matching_journal(root,"callback:"+jid,hub_agent.callback_digest(url,token))
 
 
-def allowed_callback(base_dir, jid, url, token):
+def authorized_callback_url(base_dir, jid, url, token):
     try:
         hub_agent.validate_callback(url)
     except ValueError:
-        return False
+        return None
+    root = directory(base_dir)
+    result_path = hub_agent.worker_result_path(url)
     parsed = urlsplit(url)
-    if parsed.hostname in ("localhost","127.0.0.1","::1") and (token or re.fullmatch(r"/api/v1/doubao-results/[1-9][0-9]*",parsed.path)):
-        return True
-    return bool(matching_journal(directory(base_dir), "callback:"+jid, hub_agent.callback_digest(url,token)))
+    loopback = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+    key = "callback:" + jid
+    digest = hub_agent.callback_digest(url, token)
+    if result_path:
+        config = hub_agent.read_json(root / "agent.json")
+        center = hub_agent.config_hub_url(config)
+        # A task's upload token belongs to the center that issued it.
+        journal = hub_agent.journal_path(config, root)
+        if center and journal.is_file() and journal_matches(journal, key, digest):
+            return hub_agent.worker_result_url(center, result_path, url)
+        # Direct local submissions can have a loopback callback without an Agent journal.
+        if not loopback or matching_journal(root, key):
+            return None
+    if loopback and (token or re.fullmatch(r"/api/v1/doubao-results/[1-9][0-9]*",parsed.path)):
+        return hub_agent.secure_service_url(url)
+    if matching_journal(root, key, digest):
+        return hub_agent.secure_service_url(url)
+    return None
 
 
 def inherit_callback(base_dir, parent, child, url, token):

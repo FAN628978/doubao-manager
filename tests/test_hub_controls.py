@@ -197,14 +197,33 @@ def test_switches_gate_only_hub_work(tmp_path,monkeypatch):
     assert not allow_auto_return(tmp_path,"job_1","idem-1")
     assert allow_auto_return(tmp_path,"job_1","unrelated")
     assert allow_auto_return(tmp_path,"job_2","idem-2")
-    from doubao_manager.hub_control import allowed_callback, inherit_callback
+    from doubao_manager.hub_control import authorized_callback_url, inherit_callback
     callback = "http://myh3.example:9000/result/1"
     inherit_callback(tmp_path, "job_1", "job_3", callback, "issued")
-    assert allowed_callback(tmp_path, "job_3", callback, "issued")
+    assert authorized_callback_url(tmp_path, "job_3", callback, "issued") == callback
     assert not allow_auto_return(tmp_path, "job_3", None, callback, "issued")
-    assert allowed_callback(tmp_path,"job_1","http://myh3.example:9000/result/1","issued")
-    assert not allowed_callback(tmp_path,"job_1","http://myh3.example:9000/result/1","wrong")
-    assert not allowed_callback(tmp_path,"job_1","http://other.example:9000/result/1","issued")
+    assert authorized_callback_url(tmp_path, "job_1", callback, "issued") == callback
+    assert not authorized_callback_url(tmp_path, "job_1", callback, "wrong")
+    assert not authorized_callback_url(tmp_path, "job_1", "http://other.example:9000/result/1", "issued")
+
+
+def test_worker_upload_uses_configured_center_and_its_job_authorization(tmp_path):
+    from doubao_manager.hub_control import authorized_callback_url
+
+    ctl = HubControl(tmp_path)
+    center = "https://example.org:8771/deploy/hub/"
+    ctl.path.parent.mkdir(parents=True, exist_ok=True)
+    hub_agent.write_json(ctl.path, {"hub_url": center, "journal_hub": center.rstrip("/")})
+    callback = "http://127.0.0.1:8771/old-prefix/worker/results/123"
+    with sqlite3.connect(ctl.root / "agent.sqlite3") as conn:
+        conn.execute("CREATE TABLE journal(k TEXT PRIMARY KEY, v TEXT)")
+        digest = hub_agent.callback_digest(callback, "issued")
+        conn.execute("INSERT INTO journal VALUES(?,?)", ("callback:job_123", json.dumps(digest)))
+
+    assert authorized_callback_url(tmp_path, "job_123", callback, "issued") == center + "worker/results/123"
+    assert authorized_callback_url(tmp_path, "job_123", callback, "wrong") is None
+    hub_agent.write_json(ctl.path, ctl.merged(Settings(hub_url="http://other.example")))
+    assert authorized_callback_url(tmp_path, "job_123", callback, "issued") is None
 
 
 def test_manual_connect_disconnect_and_startup(tmp_path, monkeypatch):

@@ -82,6 +82,16 @@ def validate_callback(url):
         raise ValueError("回传执行版本无效")
     hub_url(address)
 
+
+def worker_result_path(url):
+    match = re.search(r"/worker/results/[1-9][0-9]*\Z", urlsplit(url).path)
+    return match.group() if match else None
+
+
+def worker_result_url(center, path, callback):
+    query = urlsplit(callback).query
+    return hub_url(center) + path + ("?" + query if query else "")
+
 LOG = logging.getLogger("hub-agent")
 
 NODE_ACCESS_ERRORS = {
@@ -304,6 +314,9 @@ class Agent:
             validate_callback(f["result_push_url"])
             # Use a separate client so the manager's API key never goes to the callback.
             target = secure_service_url(f["result_push_url"])
+            result_path = worker_result_path(target)
+            if result_path:
+                target = worker_result_url(str(self.hub.base_url), result_path, target)
             async with httpx.AsyncClient(trust_env=False, timeout=20, verify=service_tls(target)) as callback:
                 resp = await callback.post(target,headers=callback_headers(f.get("result_push_token")),
                     data={"status":"failed","error_code":code,"error_message":"操作者已确认任务失败"})

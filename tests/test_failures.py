@@ -5,6 +5,7 @@ No live Doubao browsing, account session, or generation costs are used here.
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -1339,11 +1340,16 @@ def test_live_acceptance_distinguishes_automated_from_manual(tmp_path,monkeypatc
     assert report['probe']['container']=='pass'
 
 
-def test_archived_video_can_be_pushed_back_to_h3(tmp_path, monkeypatch):
+@pytest.mark.parametrize("callback_path", ["/api/v1/doubao-results/42", "/old/worker/results/42"])
+def test_archived_video_can_be_pushed_back(tmp_path, monkeypatch, callback_path):
+    from doubao_manager import hub_agent
+
     monkeypatch.setattr(application, 'DB_PATH', tmp_path / 'test.sqlite3')
     application.init_db()
     recover_interrupted_jobs(application.db)
     token = 'a' * 32
+    callback = 'http://127.0.0.1:3013' + callback_path
+    expected = callback
     captured = {}
 
     class FakeResponse:
@@ -1371,12 +1377,21 @@ def test_archived_video_can_be_pushed_back_to_h3(tmp_path, monkeypatch):
             'account_id': account_id,
             'prompt': '回推测试',
             'duration': 4,
-            'result_push_url': 'http://127.0.0.1:3013/api/v1/doubao-results/42',
+            'result_push_url': callback,
             'result_push_token': token,
             'auto_start': False,
         })
         assert created.status_code == 202, created.text
         jobid = created.json()['id']
+        if callback_path.startswith('/old/'):
+            center = 'http://hub.example:8771/center'
+            expected = center + '/worker/results/42'
+            ctl = application.hub_control
+            hub_agent.write_json(ctl.path, {'hub_url': center})
+            with sqlite3.connect(ctl.root / 'agent.sqlite3') as journal:
+                journal.execute('CREATE TABLE journal(k TEXT PRIMARY KEY, v TEXT)')
+                journal.execute('INSERT INTO journal VALUES(?, ?)', (
+                    'callback:' + jobid, json.dumps(hub_agent.callback_digest(callback, token))))
         video = application.BASE_DIR / '.tmp' / f'{tmp_path.name}-push-result.mp4'
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b'fake-mp4')
@@ -1387,7 +1402,7 @@ def test_archived_video_can_be_pushed_back_to_h3(tmp_path, monkeypatch):
         pushed = client.post(f'/api/v1/videos/generations/{jobid}/push-result')
         assert pushed.status_code == 200, pushed.text
         assert captured == {
-            'url': 'http://127.0.0.1:3013/api/v1/doubao-results/42',
+            'url': expected,
             'token': token,
             'duration': '4',
             'video': b'fake-mp4',

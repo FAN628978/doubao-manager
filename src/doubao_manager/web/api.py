@@ -24,8 +24,8 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 
-from ..hub_agent import callback_headers, secure_service_url, service_tls
-from ..hub_control import allow_auto_return, allowed_callback, inherit_callback
+from ..hub_agent import callback_headers, service_tls
+from ..hub_control import allow_auto_return, authorized_callback_url, inherit_callback
 from .automation import *
 from .config import (
     ACTIVE,
@@ -1214,7 +1214,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if not push or not push["result_push_url"]:
             return False
 
-        if not allowed_callback(base, jobid, push["result_push_url"], push["result_push_token"]):
+        target = authorized_callback_url(base, jobid, push["result_push_url"], push["result_push_token"])
+        if not target:
             return False
 
         attempt = int(push["delivery_attempts"] or 0) + 1
@@ -1226,7 +1227,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (attempt, jobid),
             )
         try:
-            target = secure_service_url(push["result_push_url"])
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(15.0, connect=5.0), verify=service_tls(target)
             ) as client:
@@ -4150,8 +4150,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         if not push or not push["result_push_url"]:
             raise HTTPException(409, "该任务不是由支持回推的 H3 服务提交，无法推送")
 
-        if not allowed_callback(base, jobid, push["result_push_url"], push["result_push_token"]):
-            raise HTTPException(422, "回传地址与该任务获授权的 MyH3 地址不匹配")
+        target = authorized_callback_url(base, jobid, push["result_push_url"], push["result_push_token"])
+        if not target:
+            raise HTTPException(422, "请检查该任务的回传授权和当前调度中心地址")
         video_path = resolved_path(row["video_path"], base)
         if not video_path.is_file():
             raise HTTPException(404, "本地归档视频不存在，请重新下载")
@@ -4165,7 +4166,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (attempt, jobid),
             )
         try:
-            target = secure_service_url(push["result_push_url"])
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(600.0, connect=15.0), verify=service_tls(target)
             ) as client:
