@@ -158,6 +158,12 @@
           <small id="videoSubmitEntryHint">下次打开提交页面时生效，适用于自动提交和人工发送。</small>
         </div>
         <div class="setting-card"><div class="setting-card-title"><label for="videoModelSetting">视频模型</label></div><select class="setting-select" id="videoModelSetting"><option>Seedance 2.0 Fast</option></select><small>所有账号统一使用此模型，不采用调用方传入值。</small></div>
+        <div class="setting-card setting-card-full">
+          <div class="setting-card-title"><label for="autoConfirmationPresetSetting">自动回复语</label><button type="button" class="text-link" onclick="closeModal('submitModeModal');openConfirmationPresets()">管理预设</button></div>
+          <select class="setting-select" id="autoConfirmationPresetSetting" onchange="syncAutoConfirmationReplySetting()"></select>
+          <textarea id="autoConfirmationTextSetting" rows="3" maxlength="2000" placeholder="豆包询问是否按参数开始生成时，自动发送这段内容"></textarea>
+          <small>自动执行遇到参数确认时发送所选内容。每个回复语可在“确认语预设”中单独维护。</small>
+        </div>
         <div class="setting-card">
           <div class="setting-card-title"><label for="browserZoomSetting">豆包页面缩放</label></div>
           <div class="setting-number"><input id="browserZoomSetting" type="number" min="25" max="500" step="1" value="75" required aria-describedby="browserZoomHint"><span>%</span></div>

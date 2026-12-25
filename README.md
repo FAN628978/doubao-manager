@@ -208,7 +208,7 @@ curl -o out.mp4 http://127.0.0.1:8765/api/v1/videos/job_xxx/video
 
 Doubao Hub 派单时，Manager 从本机「调度中心」配置的 URL 领取任务。视频生成后，Manager 在同一个 URL（含端口和部署前缀）后拼接 `/worker/results/<编号>`，将视频上传到派单的 Hub。自动回传、手动推送和重试都使用这个地址。切换调度中心后，原中心的待回传任务需切回原中心再推送。调度中心地址和任务设置保存在本机，重启后继续使用。
 
-仓库文件 `settings.defaults.json` 中的 `tasks.confirmation_presets` 保存完整的确认语列表。重启后，各台电脑都使用文件里的预设名称和正文，本机临时添加的预设也会被移除。自动执行读取 `preset_default` 的正文，手动发送时可选择列表中的任一项。
+仓库文件 `settings.defaults.json` 中的 `tasks.confirmation_presets` 保存完整的确认语列表。重启后，各台电脑都使用文件里的预设名称和正文，本机临时添加的预设也会被移除。任务设置中可选择自动回复预设并修改正文，自动执行读取当前选中的预设，手动发送时可选择列表中的任一项。
 
 | 开关 | 开启 | 关闭 |
 | --- | --- | --- |

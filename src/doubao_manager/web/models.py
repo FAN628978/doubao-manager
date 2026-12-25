@@ -67,6 +67,10 @@ class ConfirmationPresetInput(BaseModel):
         return self
 
 
+class ConfirmationReplySetting(BaseModel):
+    preset_id: str = Field(min_length=1, max_length=80)
+
+
 class SubmitModeSetting(BaseModel):
     submit_mode: Literal["auto", "manual"]
 

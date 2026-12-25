@@ -1,4 +1,4 @@
-﻿const state = { accounts: [], jobs: [], stats: {}, submitMode: 'manual', processingLimit: 0, jobSection: 'processing', jobSubgroup: '', selectedJobIds: new Set(), lastJobCheckIndex: -1, bulkJobAction: null, bulkProgress: null, confirmationPresets: [], confirmJobId: null, confirmJobIds: [], confirmPresetReturn: false, editingPresetId: null, uploadJobId: null, activeView: 'overview' };
+﻿const state = { accounts: [], jobs: [], stats: {}, submitMode: 'manual', processingLimit: 0, jobSection: 'processing', jobSubgroup: '', selectedJobIds: new Set(), lastJobCheckIndex: -1, bulkJobAction: null, bulkProgress: null, confirmationPresets: [], confirmationPresetId: 'preset_default', confirmJobId: null, confirmJobIds: [], confirmPresetReturn: false, editingPresetId: null, uploadJobId: null, activeView: 'overview' };
   state.autoDispatchEnabled=false;
   state.autoDispatchIntervalSeconds=60;
   state.scheduledDispatchEnabled=false;
@@ -171,13 +171,13 @@
   let refreshing=null;
   async function loadState(){
     const [accounts,jobs,stats,settings,acceptanceSettings,timerSettings,scheduledDispatchSettings,
-      modelSettings,limitSettings,autoSwitchSettings,entrySettings,zoomSettings]=await Promise.all([
+      modelSettings,limitSettings,autoSwitchSettings,entrySettings,zoomSettings,confirmationReplySettings]=await Promise.all([
       api('/api/accounts'),api('/api/jobs'),api('/api/stats'),
       api('/api/settings/video-submit-mode'),api('/api/settings/task-acceptance'),
       api('/api/settings/next-task-timer'),api('/api/settings/scheduled-dispatch'),
       api('/api/settings/video-models'),api('/api/settings/processing-limit'),
       api('/api/settings/auto-switch-on-exception'),api('/api/settings/video-submit-entry'),
-      api('/api/settings/browser-zoom')
+      api('/api/settings/browser-zoom'),api('/api/settings/confirmation-reply')
     ]);
     state.accounts=accounts;
     state.jobs=jobs;
@@ -195,6 +195,7 @@
     state.browserZoomPercent=zoomSettings.zoom_percent;
     state.processingLimit=Number(limitSettings.processing_limit)||0;
     state.autoSwitchOnException=Boolean(autoSwitchSettings.auto_switch_on_exception);
+    state.confirmationPresetId=confirmationReplySettings.preset_id||'preset_default';
     const existing=new Set(jobs.map(j=>j.id));
     state.selectedJobIds=new Set([...state.selectedJobIds].filter(id=>existing.has(id)));
   }
@@ -240,7 +241,23 @@
   function renderScheduledDispatchSetting(){const toggle=$('scheduledDispatchSettingToggle'),status=$('scheduledDispatchSettingState'),time=$('scheduledDispatchTimeSetting');if(!toggle||!status)return;toggle.checked=state.settingScheduledDispatch;status.textContent=state.settingScheduledDispatch?`已开启 · 每天 ${time?.value||state.scheduledDispatchTime} 批量放行`:'已关闭 · 可先设置时间，开启后生效';updateScheduledDispatchCountdown()}
   function setScheduledDispatchSetting(active){state.settingScheduledDispatch=Boolean(active);renderScheduledDispatchSetting()}
   function setAutoExecutionSetting(active){state.settingAutoExecution=Boolean(active);renderAutomationSettingToggles()}
-  function openSubmitModeSettings(){
+  function renderAutoConfirmationReplySetting(){
+    const select=$('autoConfirmationPresetSetting'),text=$('autoConfirmationTextSetting');
+    if(!select||!text)return;
+    const presets=state.confirmationPresets||[];
+    select.innerHTML=presets.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    const selected=presets.some(p=>p.id===state.confirmationPresetId)?state.confirmationPresetId:(presets[0]?.id||'');
+    state.confirmationPresetId=selected;
+    select.value=selected;
+    text.value=presets.find(p=>p.id===selected)?.text||'';
+  }
+  function syncAutoConfirmationReplySetting(){
+    const selected=$('autoConfirmationPresetSetting')?.value;
+    const preset=state.confirmationPresets.find(p=>p.id===selected);
+    if(selected)state.confirmationPresetId=selected;
+    if(preset&&$('autoConfirmationTextSetting'))$('autoConfirmationTextSetting').value=preset.text;
+  }
+  async function openSubmitModeSettings(){
     state.timerAtOpen={enabled:state.autoDispatchEnabled,interval_seconds:state.autoDispatchIntervalSeconds};
     state.settingAcceptingTasks=state.acceptingTasks;
     state.settingAutoDispatch=state.autoDispatchEnabled;
@@ -257,6 +274,13 @@
     renderAutomationSettingToggles();
     renderScheduledDispatchSetting();
     renderAutoSwitchOnExceptionSettingToggle();
+    try{
+      await loadConfirmationPresets();
+      renderAutoConfirmationReplySetting();
+    }catch(error){
+      toast(error.message,true);
+      return;
+    }
     openModal('submitModeModal');
     renderGlobalCountdown();
     syncGlobalTimerForm();
@@ -328,9 +352,13 @@
     const zoomPercent=$('browserZoomSetting').valueAsNumber;
     const limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0));
     const autoSwitchOnException=Boolean(state.settingAutoSwitchOnException);
+    const confirmationPresetId=$('autoConfirmationPresetSetting').value;
+    const confirmationPreset=state.confirmationPresets.find(p=>p.id===confirmationPresetId);
+    const confirmationText=$('autoConfirmationTextSetting').value.trim();
+    if(!confirmationPreset||!confirmationText){toast('\u8bf7\u586b\u5199\u81ea\u52a8\u56de\u590d\u8bed\u5e76\u9009\u62e9\u9884\u8bbe\u3002',true);return;}
     try{
       const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,
-        limitResult,autoSwitchResult,entryResult,zoomResult]=await Promise.all([
+        limitResult,autoSwitchResult,entryResult,zoomResult,confirmationPresetResult,confirmationReplyResult]=await Promise.all([
         api('/api/settings/task-acceptance',{method:'PUT',body:JSON.stringify({accepting_tasks:acceptingTasks})}),
         saveGlobalTimer(autoDispatch,dispatchInterval),
         api('/api/settings/scheduled-dispatch',{method:'PUT',body:JSON.stringify({
@@ -343,7 +371,11 @@
         api('/api/settings/video-submit-entry',{method:'PUT',body:JSON.stringify({submit_entry:videoSubmitEntry})}),
         zoomPercent===state.browserZoomAtOpen?null:api('/api/settings/browser-zoom',{
           method:'PUT',body:JSON.stringify({zoom_percent:zoomPercent})
-        })
+        }),
+        api(`/api/v1/videos/confirmation-presets/${encodeURIComponent(confirmationPresetId)}`,{
+          method:'PUT',body:JSON.stringify({name:confirmationPreset.name,text:confirmationText})
+        }),
+        api('/api/settings/confirmation-reply',{method:'PUT',body:JSON.stringify({preset_id:confirmationPresetId})})
       ]);
       state.acceptingTasks=acceptanceResult.accepting_tasks!==false;
       state.globalTimerDeadline=timerResult.deadline_ms;
@@ -358,6 +390,9 @@
       if(zoomResult)state.browserZoomPercent=zoomResult.zoom_percent;
       state.processingLimit=limitResult.processing_limit;
       state.autoSwitchOnException=Boolean(autoSwitchResult.auto_switch_on_exception);
+      state.confirmationPresetId=confirmationReplyResult.preset_id;
+      const updatedPreset=state.confirmationPresets.find(p=>p.id===confirmationPresetId);
+      if(updatedPreset)updatedPreset.text=confirmationPresetResult.text;
       closeModal('submitModeModal');
       toast(`设置已保存：${state.acceptingTasks?'接受任务':'停止接收'}；全局定时${state.autoDispatchEnabled?'已开启':'已关闭'}（${state.autoDispatchIntervalSeconds} 秒），每日定时调度${state.scheduledDispatchEnabled?` ${state.scheduledDispatchTime}`:'已关闭'}，自动执行${state.submitMode==='auto'?'已开启':'已关闭'}，异常自动换号${state.autoSwitchOnException?'已开启':'已关闭'}`);
     }catch(err){

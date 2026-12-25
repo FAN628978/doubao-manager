@@ -616,7 +616,7 @@ async def read_state(page):
       return {videoUrls, videoUrl: videoUrls.at(-1) || null, url: location.href, text,
         messageCount: messages.length, lastMessageText: lastText.slice(-2000), videoCards: cards, dailyQuotaExhausted,
         awaitingConfirm: new RegExp(cfg.confirmAsk).test(scope) && !cards,
-        asksToStartVideo: /确认后[，,]?我再开始生成视频/.test(lastText.replace(/\s+/g, '')),
+        asksToStartVideo: /确认后[，,]?我再开始生成视频|是否.{0,12}开始生成视频/.test(lastText.replace(/\s+/g, '')),
         replyStreaming: !!document.querySelector('[data-testid="chat_input_stop_button"],button[aria-label="停止回答"]')?.getClientRects().length,
         completedLast: /生成完成|视频已生成|生成成功|视频生成好了|completed/i.test(lastText) ||
                        !!document.querySelector('[data-generation-status="completed"]'),
@@ -1071,13 +1071,15 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
             raise ReviewNeeded("ACCOUNT_LIMIT", "账号额度不足，不自动换号")
         if s["failed"]:
             raise ReviewNeeded("GENERATION_FAILED", "网页显示生成失败")
-        if not confirmation_answered and s.get("asksToStartVideo") and has_new_idle_reply(s, initial):
+        if (not confirmation_answered and
+                (s.get("asksToStartVideo") or s.get("awaitingConfirm")) and
+                has_new_idle_reply(s, initial)):
             if not checked_send_delay:
                 checked_send_delay = True
                 if await automatic_step_delay(not_before=confirm_not_before):
                     continue
             if not confirmation_text.strip():
-                raise ReviewNeeded("CONFIRMATION_PRESET_MISSING", "默认确认语为空，未发送确认消息")
+                raise ReviewNeeded("CONFIRMATION_PRESET_MISSING", "自动回复语为空，未发送确认消息")
             confirmation_answered = True
             await on_status("confirming", f"正在发送确认语：{confirmation_text}")
             await send_composer_text(page, confirmation_text)

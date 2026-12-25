@@ -51,6 +51,7 @@ from .models import (
     AutoSwitchOnExceptionSetting,
     BrowserZoomSetting,
     ConfirmationPresetInput,
+    ConfirmationReplySetting,
     ConfirmationSendRequest,
     IgnoreQuotaSetting,
     NextTaskTimerUpdate,
@@ -654,6 +655,17 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             return row["value"]
         return DEFAULT_VIDEO_SUBMIT_ENTRY
 
+    def local_confirmation_preset_id() -> str:
+        with db() as c:
+            row = c.execute(
+                "SELECT value FROM local_settings WHERE key='confirmation_preset_id'"
+            ).fetchone()
+            preset_id = str(row["value"]).strip() if row else "preset_default"
+            exists = c.execute(
+                "SELECT 1 FROM confirmation_presets WHERE id=?", (preset_id,)
+            ).fetchone()
+        return preset_id if exists else "preset_default"
+
     def queue_retry_interval_seconds() -> int:
         try:
             return max(1, int(float(os.getenv("DOUBAO_QUEUE_TICK_SECONDS", "5"))))
@@ -799,6 +811,36 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (payload.submit_entry,),
             )
         return {"submit_entry": payload.submit_entry}
+
+    @app.get("/api/settings/confirmation-reply", tags=["Local Settings"])
+    async def get_confirmation_reply_setting():
+        ensure_schema()
+        preset_id = local_confirmation_preset_id()
+        with db() as c:
+            row = c.execute(
+                "SELECT name,text FROM confirmation_presets WHERE id=?", (preset_id,)
+            ).fetchone()
+        return {
+            "preset_id": preset_id,
+            "name": row["name"] if row else "默认确认语",
+            "text": row["text"] if row else "",
+        }
+
+    @app.put("/api/settings/confirmation-reply", tags=["Local Settings"])
+    async def update_confirmation_reply_setting(payload: ConfirmationReplySetting):
+        ensure_schema()
+        with db() as c:
+            exists = c.execute(
+                "SELECT 1 FROM confirmation_presets WHERE id=?", (payload.preset_id,)
+            ).fetchone()
+            if not exists:
+                raise HTTPException(404, "确认语预设不存在")
+            c.execute(
+                "INSERT INTO local_settings(key,value) VALUES('confirmation_preset_id',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (payload.preset_id,),
+            )
+        return await get_confirmation_reply_setting()
 
     @app.get("/api/settings/auto-dispatch", tags=["Local Settings"])
     async def get_auto_dispatch_setting():
@@ -1671,12 +1713,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     def default_confirmation_text() -> str:
         with db() as c:
+            preset_id = local_confirmation_preset_id()
             row = c.execute(
-                "SELECT text FROM confirmation_presets WHERE id='preset_default'"
+                "SELECT text FROM confirmation_presets WHERE id=?", (preset_id,)
             ).fetchone()
         text = (row["text"] if row else "").strip()
         if not text:
-            raise RuntimeError("默认确认语预设不存在或内容为空")
+            raise RuntimeError("自动回复语预设不存在或内容为空")
         return text
 
     @app.get("/api/v1/videos/confirmation-presets", tags=["Doubao Web Video"])
