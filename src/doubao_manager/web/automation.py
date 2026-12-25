@@ -20,7 +20,7 @@ from .config import (
     ACTIVE,
     ASSISTANT_MESSAGE,
     CHAT_PAGE_URL,
-    CLEAN_MEDIA_MARK,
+    CLEAN_MEDIA_MARKS,
     CONFIRM_ANSWER,
     CONFIRM_ASK,
     CREATION_VIDEO_SETTINGS,
@@ -48,6 +48,7 @@ from .config import (
     CONFIRMATION_DELAY_SECONDS,
     TRUSTED_CDNS,
     VIDEO_CARD,
+    VIDEO_PAGE,
     VIDEO_SUBMIT_PAGES,
     WORK_HOME_TEXT,
 )
@@ -726,7 +727,7 @@ async def detail_save_button(page):
 
 def clean_media_url(urls) -> str | None:
     for u in reversed(list(urls or [])):
-        if u and CLEAN_MEDIA_MARK in u:
+        if u and any(mark in u for mark in CLEAN_MEDIA_MARKS):
             return u
     return None
 
@@ -828,9 +829,15 @@ async def download_media(page, url: str, target: Path):
     # Do not let a trusted CDN redirect the browser to arbitrary internal URLs.
     # Ask for the whole object explicitly: Doubao's player uses Range requests, and a
     # 206 slice archived as a finished video still passes the container-header check.
+    referer = getattr(page, "url", "") or VIDEO_PAGE
+    if not referer.startswith("https://www.doubao.com/"):
+        referer = VIDEO_PAGE
     for redirect_number in range(4):
-        response = await page.request.get(url, headers={"Range": "bytes=0-"},
-                                          timeout=120000, max_redirects=0)
+        response = await page.request.get(
+            url,
+            headers={"Range": "bytes=0-", "Referer": referer},
+            timeout=120000, max_redirects=0,
+        )
         if 300 <= response.status < 400:
             location = response.headers.get("location")
             url = urljoin(url, location or "")
@@ -921,7 +928,7 @@ async def save_detail_video(page, save, target: Path) -> str:
         download = await info.value
     except Exception as exc:
         # Some rollouts put 保存到本地/下载到本地 behind a small menu.
-        for label in ("保存到本地", "下载到本地", "保存视频"):
+        for label in ("保存到本地", "下载到本地", "保存视频", "下载视频", "下载"):
             item = page.get_by_text(label, exact=True)
             try:
                 if not await item.count():
@@ -985,7 +992,7 @@ async def download_result_video(page, known_urls, target: Path, card_index: int 
             # watermarked chat-player stream. Re-read the DOM: the clean source may
             # have mounted after the URL we opened with.
             clean = clean_media_url((await read_state(page)).get("videoUrls") or [])
-            if not clean and url and CLEAN_MEDIA_MARK in url:
+            if not clean and url and any(mark in url for mark in CLEAN_MEDIA_MARKS):
                 clean = url
             if not clean:
                 raise

@@ -283,10 +283,42 @@ def test_fail_closed_no_false_success(case, expected, tmp_path, monkeypatch):
 def test_accepted_video_hosts():
     assert is_safe_media('https://foo.douyinvod.com/a.mp4')
     assert is_safe_media('https://www.doubao.com/a.mp4')
+    assert is_safe_media('https://v6-default.douyin.com/video.mp4')
     assert not is_safe_media('http://foo.doubao.com/a.mp4')
     assert not is_safe_media('https://doubao.com.evil.example/a.mp4')
     assert not is_safe_media('file:///etc/hosts')
     assert not is_safe_media('https://127.0.0.1:8000/a.mp4')
+
+
+def test_download_media_sends_chat_referer(tmp_path):
+    from web_api import download_media
+
+    class Response:
+        ok = True
+        status = 200
+        headers = {'content-length': '4096'}
+
+        async def body(self):
+            return sample_mp4_bytes()
+
+    class Request:
+        def __init__(self):
+            self.calls = []
+
+        async def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return Response()
+
+    class PageFake:
+        url = 'https://www.doubao.com/chat/123'
+
+        def __init__(self):
+            self.request = Request()
+
+    page = PageFake()
+    asyncio.run(download_media(page, 'https://v6-default.douyin.com/video.mp4',
+                               tmp_path / 'video.mp4'))
+    assert page.request.calls[0][1]['headers']['Referer'] == page.url
 
 
 def test_review_manual_import_and_no_false_reconcile(tmp_path, monkeypatch):

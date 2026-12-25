@@ -10,7 +10,10 @@ VIDEO_SUBMIT_PAGES = {
     DEFAULT_VIDEO_SUBMIT_ENTRY: VIDEO_PAGE,
     "ai_creation": CREATION_VIDEO_PAGE,
 }
-TRUSTED_CDNS = ("douyinvod.com", "doubao.com", "byteimg.com", "volces.com", "volccdn.com", "bytecdn.cn")
+TRUSTED_CDNS = (
+    "douyinvod.com", "doubao.com", "douyin.com", "byteimg.com",
+    "volces.com", "volccdn.com", "bytecdn.cn",
+)
 ACTIVE = ("opening", "configuring", "uploading", "submitting", "generating", "confirming", "downloading")
 # 人工发送模式：页面已经填好提示词和素材，但发送按钮由操作者在豆包网页亲自点击。
 # 它不持有账号锁（worker 已结束），但仍占用处理队列名额；服务重启时单独转为需人工复查。
@@ -42,10 +45,22 @@ MENTION_RE = re.compile(r"@图(\d+)")
 # 聊天卡片里的 <video> 是 lr=video_gen_watermark_dyn 的带水印播放流，不能直接归档。
 DETAIL_PANEL = ('[data-testid="samantha_layout_right_side"]',
                 '[data-testid="canvas_panel_container"]')
-DETAIL_SAVE = ('[data-testid="edit_image_download_button"]',
-               'button:has-text("保存")',
-               '[role="button"]:has-text("保存")')
+DETAIL_SAVE = (
+    '[data-testid="edit_image_download_button"]',
+    '[data-testid*="download" i]',
+    '[data-testid*="save" i]',
+    'button[aria-label="保存"]',
+    '[role="button"][aria-label="保存"]',
+    'button[aria-label*="下载"]',
+    '[role="button"][aria-label*="下载"]',
+    'button[title*="下载"]',
+    '[role="button"][title*="下载"]',
+    'button:has-text("保存")',
+    '[role="button"]:has-text("保存")',
+)
 CLEAN_MEDIA_MARK = "lr=unwatermarked"
+# Newer Doubao video responses use this equivalent no-watermark marker.
+CLEAN_MEDIA_MARKS = (CLEAN_MEDIA_MARK, "lr=video_gen_no_watermark")
 # Sidebar rows carry this marker for ANY conversation, so it cannot gate this job -
 # failure is read from the trailing assistant message instead.
 SIDEBAR_FAILED = '[data-testid="conversation-list-v2-status-failed"]'
