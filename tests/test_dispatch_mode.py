@@ -976,14 +976,14 @@ def test_worker_exception_reselects_largest_quota_account_and_restarts_once(brid
         state = _wait_status(client, created.json()["id"], {"downloaded"})
 
         assert client.get(timer_path).json()["revision"] == timer_before["revision"] + 1
-        assert bridge["execution_accounts"][:2] == ["account_1", "account_1"]
+        assert bridge["execution_accounts"][:2] == ["account_1", "account_2"]
         assert bridge["started"][:2] == ["auto", "auto"]
-        assert state["account_id"] == "account_1"
+        assert state["account_id"] == "account_2"
         assert state["status"] == "downloaded"
         assert state["web"]["submit_mode"] == "auto"
         events = client.get(f"/api/v1/videos/generations/{state['id']}/events").json()
-        assert any("同账号仍有异常现场待检查" in event["message"] for event in events)
-        assert bridge["closed_accounts"] == []
+        assert any("已自动换号并重新执行" in event["message"] for event in events)
+        assert bridge["closed_accounts"] == ["account_2"]
         assert not bridge["failure_pages"][0].is_closed()
 
 

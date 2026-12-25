@@ -1464,7 +1464,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 try:
                     if not req.account_id:
                         reusable = reusable_windows_only(processing_limit_bypassed(jobid))
-                        req.account_id = allocate_account(jobid, reusable)
+                        req.account_id = allocate_account(jobid, reusable, avoid_account_id)
                         # Auto allocation must claim an idle account before binding
                         # it or reserving quota. Never queue behind a busy account.
                         if not await try_acquire_account_slot(jobid, req.account_id):
@@ -1765,8 +1765,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return {"ok": True, "id": preset_id}
 
     def auto_select_account(jobid: str, excluded_account_id: str = "",
-                            reusable_windows: set[str] | None = None) -> str:
+                            reusable_windows: set[str] | None = None,
+                            excluded_account_ids: set[str] | None = None) -> str:
         """Choose the idle account with the greatest remaining quota, even if insufficient."""
+        excluded = set(excluded_account_ids or ())
+        if excluded_account_id:
+            excluded.add(excluded_account_id)
         with db() as c:
             rows = c.execute("SELECT * FROM accounts WHERE archived=0 ORDER BY created_at ASC").fetchall()
         active_rows = [row for row in rows if not bool(account_value(row, "paused", 0))]
@@ -1786,7 +1790,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ))
             candidates = []
             for r in active_rows:
-                if (r["id"] in busy or r["id"] == excluded_account_id
+                if (r["id"] in busy or r["id"] in excluded
                         or (reusable_windows is not None and r["id"] not in reusable_windows)):
                     continue
                 quota = quota_summary(c, r["id"])
@@ -1797,7 +1801,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             return candidates[0][0]
         if reusable_windows is not None:
             raise BrowserWindowsFull()
-        if excluded_account_id:
+        if excluded:
             raise HTTPException(409, "本任务已排除原账号，暂无其他可用的空闲账号")
         raise HTTPException(409, "暂无可用账号，正在处理、等待人工复查、留有其他任务标签页或已手动清理额度的账号不参与自动分配")
 
@@ -1909,14 +1913,51 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (jobid, "queued", "已释放排队任务提前自动分配的账号和额度，等待空闲账号", ts()),
             )
 
-    def allocate_account(jobid: str, reusable_windows: set[str] | None = None) -> str:
+    def parse_account_ids(raw: str | None) -> set[str]:
+        if not raw:
+            return set()
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return set()
+        if not isinstance(value, list):
+            return set()
+        return {str(item).strip() for item in value if str(item).strip()}
+
+    def record_excluded_accounts(c, jobid: str, *account_ids: str) -> set[str]:
+        row = c.execute(
+            "SELECT excluded_account_id,excluded_account_ids FROM video_web_jobs WHERE job_id=?",
+            (jobid,),
+        ).fetchone()
+        excluded = parse_account_ids(row["excluded_account_ids"] if row else "")
+        if row and row["excluded_account_id"]:
+            excluded.add(row["excluded_account_id"])
+        excluded.update(account_id for account_id in account_ids if account_id)
+        latest = next((account_id for account_id in reversed(account_ids) if account_id),
+                      row["excluded_account_id"] if row else "")
+        c.execute(
+            "UPDATE video_web_jobs SET excluded_account_id=?,excluded_account_ids=? WHERE job_id=?",
+            (latest, json.dumps(sorted(excluded), ensure_ascii=False), jobid),
+        )
+        return excluded
+
+    def allocate_account(jobid: str, reusable_windows: set[str] | None = None,
+                         avoid_account_id: str = "") -> str:
         """Pick an idle account; the worker claims it before reserving quota."""
         with db() as c:
             row = c.execute(
-                "SELECT excluded_account_id FROM video_web_jobs WHERE job_id=?", (jobid,),
+                "SELECT excluded_account_id,excluded_account_ids FROM video_web_jobs WHERE job_id=?",
+                (jobid,),
             ).fetchone()
-        return auto_select_account(jobid, (row["excluded_account_id"] or "") if row else "",
-                                   reusable_windows)
+        excluded_account_ids = parse_account_ids(row["excluded_account_ids"] if row else "")
+        if avoid_account_id:
+            excluded_account_ids.add(avoid_account_id)
+        return auto_select_account(
+            jobid,
+            (row["excluded_account_id"] or "") if row else "",
+            reusable_windows,
+            excluded_account_ids,
+        )
 
     # ---- 待处理任务的账号：建单不分配，进入处理前才分配 ----
 
@@ -2091,11 +2132,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 c.execute("INSERT INTO jobs(id,project_id,episode_id,shot_id,prompt,account_id,status,created_at,updated_at)"
                           " VALUES(?,?,?,?,?,?,'queued',?,?)",
                           (jobid, req.project_id, req.episode_id, req.shot_id, req.prompt, req.account_id, stamp, stamp))
-                c.execute("INSERT INTO video_web_jobs(job_id,ratio,duration,idempotency_key,mode,assets_json,request_fingerprint,model,quota_day,quota_state,task_name,retry_of_job_id,submit_mode,result_push_url,result_push_token,avoid_account_id)"
-                          " VALUES(?,?,?,?,?,?,?,?,?,'',?,?,?,?,?,?)",
+                c.execute("INSERT INTO video_web_jobs(job_id,ratio,duration,idempotency_key,mode,assets_json,request_fingerprint,model,quota_day,quota_state,task_name,retry_of_job_id,submit_mode,result_push_url,result_push_token,avoid_account_id,excluded_account_ids)"
+                          " VALUES(?,?,?,?,?,?,?,?,?,'',?,?,?,?,?,?,?)",
                           (jobid, req.ratio, req.duration, req.idempotency_key, req.mode, json.dumps(payload), fp,
                            req.model or "", "", req.task_name.strip(), retry_of_job_id, req.submit_mode,
-                           req.result_push_url or "", req.result_push_token or "", avoid_account_id or ""))
+                           req.result_push_url or "", req.result_push_token or "", avoid_account_id or "",
+                           json.dumps([avoid_account_id], ensure_ascii=False) if avoid_account_id else "[]"))
                 # 只有调用方显式指定账号时才在建单阶段预占额度；待分配任务等分配账号时再预占。
                 if req.account_id:
                     reserve_quota(c, req.account_id, req.duration)
@@ -2854,6 +2896,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 )
                 req.submit_mode = "auto"
                 with db() as c:
+                    record_excluded_accounts(c, jobid, previous_account_id)
                     c.execute(
                         "UPDATE video_web_jobs SET submit_mode='auto' WHERE job_id=?",
                         (jobid,),
@@ -2922,11 +2965,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         req.submit_mode = "auto"
         avoid_account_id = previous_account_id or avoid_account_for(jobid)
         with db() as c:
+            record_excluded_accounts(c, jobid, previous_account_id)
             c.execute(
-                "UPDATE video_web_jobs SET submit_mode='auto',avoid_account_id=?,"
-                "excluded_account_id=CASE WHEN ?<>'' THEN ? ELSE excluded_account_id END "
+                "UPDATE video_web_jobs SET submit_mode='auto',avoid_account_id=? "
                 "WHERE job_id=?",
-                (avoid_account_id, previous_account_id, previous_account_id, jobid),
+                (avoid_account_id, jobid),
             )
         start_worker(jobid, req, avoid_account_id, bypass_processing_limit=operator_action)
 
