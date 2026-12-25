@@ -37,6 +37,19 @@ VIDEO_CARD = '[class*="block-video"], [data-testid="video-result-card"]'
 SETTINGS_PANEL = '[data-input-engine-actionbar-render-entry-key="video-generation-params-panel"]'
 CREATION_VIDEO_TAB = '[data-testid="creation-skill-switch-tab-video"]'
 CREATION_VIDEO_SETTINGS = '[data-input-engine-actionbar-render-entry-key="creation-video-generation-params-panel"]'
+# AI 创作页面在不同账号的灰度版本中使用过不同的稳定属性。保留旧选择器，
+# 同时允许按可访问名称或 tab 角色定位，避免把页面结构差异误判成未就绪。
+CREATION_VIDEO_TAB_CANDIDATES = (
+    CREATION_VIDEO_TAB,
+    '[data-testid*="creation-skill-switch-tab"][data-testid*="video" i]',
+    '[role="tab"][aria-label*="视频"]',
+    'button[aria-label*="视频"]',
+    '[role="button"][aria-label*="视频"]',
+)
+CREATION_VIDEO_SETTINGS_CANDIDATES = (
+    CREATION_VIDEO_SETTINGS,
+    '[data-input-engine-actionbar-render-entry-key*="video-generation-params-panel"]',
+)
 SETTINGS_TEXT = re.compile(r"(?:自动|16:9|9:16|1:1).*?\d+\s*(?:s|秒)", re.I)
 HOME_MODE_SWITCH = '[data-testid="conversation-mode-switch"]'
 WORK_HOME_TEXT = re.compile(r"今天有什么工作要处理|下载豆包工作电脑版")

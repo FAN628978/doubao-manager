@@ -24,7 +24,9 @@ from .config import (
     CONFIRM_ANSWER,
     CONFIRM_ASK,
     CREATION_VIDEO_SETTINGS,
+    CREATION_VIDEO_SETTINGS_CANDIDATES,
     CREATION_VIDEO_TAB,
+    CREATION_VIDEO_TAB_CANDIDATES,
     DAILY_QUOTA_EXHAUSTED,
     DAILY_QUOTA_NOTICE,
     DEFAULT_VIDEO_SUBMIT_ENTRY,
@@ -241,7 +243,7 @@ async def ensure_chat_mode(page):
 
 async def combined_video_settings(page):
     """Find the current composer control such as "自动 · 10s"."""
-    stable = await first_visible(page, [CREATION_VIDEO_SETTINGS, SETTINGS_PANEL])
+    stable = await first_visible(page, [*CREATION_VIDEO_SETTINGS_CANDIDATES, SETTINGS_PANEL])
     if stable is not None:
         return stable
     controls = page.locator('button,[role="button"]')
@@ -269,24 +271,49 @@ async def combined_video_settings(page):
 
 async def enter_creation_video_mode(page):
     """Select the video tab and wait for its settings to become available."""
-    selected = page.locator(f'{CREATION_VIDEO_TAB}[aria-selected="true"]:visible').first
-    unselected = page.locator(f'{CREATION_VIDEO_TAB}:not([aria-selected="true"]):visible').first
-    settings = page.locator(f"{CREATION_VIDEO_SETTINGS}:visible").first
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 30
     next_click = loop.time()
     while (now := loop.time()) < deadline:
-        if await selected.is_visible():
-            if await settings.is_visible():
-                return
-        elif now >= next_click and await unselected.is_visible():
+        # Some rollouts open directly in video mode and omit the tab entirely.
+        # The settings panel is the only positive proof that configuration is safe.
+        if await combined_video_settings(page) is not None:
+            return
+
+        tab = await first_visible(page, CREATION_VIDEO_TAB_CANDIDATES)
+        if tab is None:
+            # A few versions expose only an accessible button with visible text.
+            controls = page.locator('button,[role="tab"],[role="button"]')
+            for i in range(min(await controls.count(), 100)):
+                candidate = controls.nth(i)
+                try:
+                    if (await candidate.is_visible()
+                            and (await candidate.inner_text()).strip() == "视频"):
+                        tab = candidate
+                        break
+                except Exception:
+                    continue
+
+        if tab is not None and now >= next_click:
             # The tab may be visible before the page can handle its clicks.
             next_click = now + 2
             click_timeout = max(1, min(1000, int((deadline - loop.time()) * 1000)))
             try:
-                await unselected.click(timeout=click_timeout)
+                # Do not re-click a tab that reports itself as selected. It may
+                # reset the editor while its settings panel is still mounting.
+                selected = await tab.get_attribute("aria-selected")
+                checked = await tab.get_attribute("aria-checked")
+                state = await tab.get_attribute("data-state")
+                if not (selected == "true" or checked == "true" or
+                        state in {"active", "selected", "on"}):
+                    await tab.click(timeout=click_timeout)
             except PlaywrightTimeoutError:
                 await dismiss_blocking_dialogs(page)
+            except Exception:
+                # A visible tab can briefly be covered while the editor hydrates.
+                # Let the next poll retry it instead of failing before the proof
+                # panel appears.
+                pass
         await page.wait_for_timeout(250)
     raise ReviewNeeded("SETTING_NOT_FOUND", "豆包「AI 创作」的视频编辑器未就绪；未提交任务")
 
