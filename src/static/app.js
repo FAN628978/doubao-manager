@@ -746,6 +746,8 @@
     if(!account)return;
     $('accountSettingsId').value=id;
     $('accountSettingsName').value=account.name;
+    $('accountSettingsNote').value=account.note||'';
+    $('accountSettingsNote').dataset.initialValue=account.note||'';
     $('accountSettingsFollowDoubaoName').checked=account.follow_doubao_name!==false;
     syncAccountNameInput('accountSettings');
     openModal('accountSettingsModal');
@@ -757,6 +759,8 @@
       name:$('accountSettingsName').value.trim(),
       follow_doubao_name:$('accountSettingsFollowDoubaoName').checked,
     };
+    const note=$('accountSettingsNote').value.trim();
+    if(note!==($('accountSettingsNote').dataset.initialValue||''))payload.note=note;
     try{
       await api(`/api/accounts/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(payload)});
       closeModal('accountSettingsModal');

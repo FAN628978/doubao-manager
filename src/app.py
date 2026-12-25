@@ -161,6 +161,8 @@ def init_db() -> None:
         account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(accounts)")}
         if "follow_doubao_name" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN follow_doubao_name INTEGER NOT NULL DEFAULT 1")
+        if "note" not in account_columns:
+            conn.execute("ALTER TABLE accounts ADD COLUMN note TEXT NOT NULL DEFAULT ''")
         if "login_methods" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN login_methods TEXT")
         if "doubao_id" not in account_columns:
@@ -276,6 +278,7 @@ class AccountCreate(BaseModel):
 class AccountSettings(BaseModel):
     name: Optional[str] = Field(default=None, max_length=80)
     follow_doubao_name: Optional[bool] = None
+    note: Optional[str] = Field(default=None, max_length=500)
 
 
 class JobCreate(BaseModel):
@@ -805,6 +808,8 @@ async def update_account_settings(account_id: str, payload: AccountSettings):
             conn.execute("UPDATE accounts SET follow_doubao_name=? WHERE id=?", (int(payload.follow_doubao_name), account_id))
         if payload.name is not None and payload.name.strip():
             conn.execute("UPDATE accounts SET name=? WHERE id=? AND follow_doubao_name=0", (payload.name.strip(), account_id))
+        if payload.note is not None:
+            conn.execute("UPDATE accounts SET note=? WHERE id=?", (payload.note.strip(), account_id))
     context = open_contexts.get(account_id)
     if context is not None:
         await sync_account_name(account_id, context)
