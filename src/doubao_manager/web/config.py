@@ -27,6 +27,7 @@ MANUAL_FAILED = "MANUAL_CONFIRMED_FAILED"
 USER_CANCELED = "USER_CANCELED"
 DAILY_QUOTA_EXHAUSTED = "DAILY_VIDEO_QUOTA_EXHAUSTED"
 DAILY_QUOTA_NOTICE = "今日视频生成免费额度已用完"
+MODEL_SUBMISSION_UNSUPPORTED = "MODEL_SUBMISSION_UNSUPPORTED"
 
 # Doubao web drives video generation as a chat conversation. Observed on 2026-10-28:
 # the assistant echoes the parsed parameters and waits for the user to confirm before

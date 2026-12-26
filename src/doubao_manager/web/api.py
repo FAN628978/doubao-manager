@@ -36,6 +36,7 @@ from .config import (
     MANUAL_WAIT,
     MAX_IMAGE,
     MAX_VIDEO,
+    MODEL_SUBMISSION_UNSUPPORTED,
     DEFAULT_VIDEO_MODEL,
     DEFAULT_VIDEO_SUBMIT_ENTRY,
     MODES,
@@ -1669,7 +1670,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 worker_error_code
                 and not recovering_download
                 and auto_switch_allowed
-                and local_auto_switch_on_exception()
+                and (
+                    local_auto_switch_on_exception()
+                    # 豆包明确拒绝当前账号执行 Seedance 2.0 Fast 时，按任务指令
+                    # 直接换号重跑，不要求额外打开通用异常换号开关。
+                    or worker_error_code == MODEL_SUBMISSION_UNSUPPORTED
+                )
             ):
                 await auto_switch_after_exception(
                     jobid,
@@ -4027,6 +4033,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         and int(state.get("videoCards") or 0) <= int(raw_index or 0)
                     ):
                         check_daily_video_quota(state)
+                        check_unsupported_model_submission(state)
                     if await dismiss_blocking_dialogs(page):
                         state = await read_state(page)
                     if expected_session and session_binding(state.get("url"))[1] != expected_session:

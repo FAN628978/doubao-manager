@@ -39,6 +39,7 @@ from .config import (
     MANUAL_WAIT,
     MAX_IMAGE,
     MAX_VIDEO,
+    MODEL_SUBMISSION_UNSUPPORTED,
     MENTION_RE,
     MODES,
     REAL_CHAT_URL,
@@ -678,6 +679,10 @@ async def read_state(page):
       const text = (document.body?.innerText || '').slice(-5500);
       const scope = lastText || text.slice(-1500);
       const hasQuotaNotice = value => (value || '').replace(/\s+/g, '').includes(cfg.dailyQuotaNotice);
+      const unsupportedModelSubmission =
+        /seedance\s*2\s*\.\s*0\s*fast/i.test(lastText) &&
+        /(?:没办法|无法|不能|不支持|不可).{0,40}(?:直接)?(?:调用|执行|提交)/i.test(lastText) &&
+        /(?:视频生成|生成视频|模型|提交操作)/i.test(lastText);
       const dailyQuotaExhausted = hasQuotaNotice(last?.innerText) ||
         (hasQuotaNotice(text) && (
           Array.from(document.querySelectorAll('[role="alert"],[role="status"],[role="dialog"],[aria-modal="true"]'))
@@ -687,6 +692,7 @@ async def read_state(page):
             .some(message => hasQuotaNotice(message.innerText))));
       return {videoUrls, videoUrl: videoUrls.at(-1) || null, url: location.href, text,
         messageCount: messages.length, lastMessageText: lastText.slice(-2000), videoCards: cards, dailyQuotaExhausted,
+        unsupportedModelSubmission,
         awaitingConfirm: new RegExp(cfg.confirmAsk).test(scope) && !cards,
         asksToStartVideo: /确认后[，,]?我再开始生成视频|是否.{0,12}开始生成视频/.test(lastText.replace(/\s+/g, '')),
         replyStreaming: !!document.querySelector('[data-testid="chat_input_stop_button"],button[aria-label="停止回答"]')?.getClientRects().length,
@@ -708,6 +714,14 @@ async def read_state(page):
 def check_daily_video_quota(state):
     if state.get("dailyQuotaExhausted"):
         raise ReviewNeeded(DAILY_QUOTA_EXHAUSTED, "豆包提示今日视频生成免费额度已用完")
+
+
+def check_unsupported_model_submission(state):
+    if state.get("unsupportedModelSubmission"):
+        raise ReviewNeeded(
+            MODEL_SUBMISSION_UNSUPPORTED,
+            "豆包回复无法直接执行 Seedance 2.0 Fast 视频生成提交",
+        )
 
 
 async def read_composer_state(page):
@@ -1139,6 +1153,10 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
             raise ReviewNeeded("VERIFICATION_REQUIRED", "页面要求人工验证")
         if int(s.get("videoCards") or 0) <= baseline_cards:
             check_daily_video_quota(s)
+            # 只把提交后出现的新助手回复当作拒绝，避免旧会话历史里的同一句话
+            # 触发当前任务换号。
+            if s.get("unsupportedModelSubmission") and has_new_idle_reply(s, initial):
+                check_unsupported_model_submission(s)
         if re.search(r"额度不足|次数已用完|已达上限|请开通会员", t):
             raise ReviewNeeded("ACCOUNT_LIMIT", "账号额度不足，不自动换号")
         if s["failed"]:
