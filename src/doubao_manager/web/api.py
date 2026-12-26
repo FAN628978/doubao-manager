@@ -4095,6 +4095,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         download_succeeded = False
         recovering_download = False
         daily_quota_exhausted = False
+        unsupported_model_submission = False
         try:
             try:
                 page = await recall_bound_result(jobid, account_id, token, preserve_downloaded, operator_action)
@@ -4110,6 +4111,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             else:
                 emit(jobid, "needs_review", e.message, code=e.code)
                 daily_quota_exhausted = e.code == DAILY_QUOTA_EXHAUSTED
+                unsupported_model_submission = e.code == MODEL_SUBMISSION_UNSUPPORTED
         except Exception as e:
             if preserve_downloaded:
                 emit(jobid, "downloaded", "重新下载失败，已保留原归档视频：" + str(e)[:300], code="RECALL_EXCEPTION")
@@ -4120,7 +4122,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             release_recall(jobid, token)
             pending.pop(jobid, None)
             await release_account_slot_if_finished(jobid, account_id)
-            if daily_quota_exhausted and not recovering_download:
+            if unsupported_model_submission and not recovering_download:
+                await auto_switch_after_exception(
+                    jobid, account_id, MODEL_SUBMISSION_UNSUPPORTED
+                )
+            elif daily_quota_exhausted and not recovering_download:
                 await retry_after_daily_video_quota(jobid, account_id)
             if download_succeeded:
                 await cleanup_downloaded_browser(jobid, account_id, page=page)
