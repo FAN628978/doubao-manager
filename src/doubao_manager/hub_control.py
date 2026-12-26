@@ -134,7 +134,7 @@ class HubControl:
         cfg.pop("key", None)
         cfg.setdefault("name",socket.gethostname())
         cfg.setdefault("auto_connect",True)
-        cfg.setdefault("auto_accept",not cfg.get("observe_only",False))
+        cfg.setdefault("auto_accept",False)
         cfg.setdefault("auto_return",True)
         return cfg
 

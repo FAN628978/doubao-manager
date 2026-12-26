@@ -175,7 +175,7 @@ class Agent:
             self.put("public_credential", credential)
             self.hub.headers["X-Node-Credential"] = credential
         self.tasks = {}
-        self.auto_accept = True
+        self.auto_accept = False
         self.auto_return = True
         self.last_heartbeat = 0
         self.observe_only = False
@@ -418,6 +418,10 @@ class Agent:
 async def controlled_run(path, once=False, observe_only=False):
     status_path = path.with_name("agent-runtime.json")
     config = read_json(path)
+    # 自动接单只在本次运行中由操作者主动开启，服务重启后回到关闭状态。
+    if config.get("auto_accept") is not False:
+        config["auto_accept"] = False
+        write_json(path, config)
     active = bool(config.get("auto_connect", True))
     removed = False
     last_heartbeat = read_json(status_path).get("last_heartbeat", 0)
