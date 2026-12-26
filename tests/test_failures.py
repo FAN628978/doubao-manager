@@ -3,7 +3,6 @@
 No live Doubao browsing, account session, or generation costs are used here.
 """
 import asyncio
-import json
 import os
 import sqlite3
 import sys
@@ -1267,9 +1266,8 @@ def test_confirmation_presets_can_be_added_and_edited(tmp_path, monkeypatch):
     with TestClient(application.app) as client:
         presets = client.get('/api/v1/videos/confirmation-presets')
         assert presets.status_code == 200
-        defaults = json.loads(application.DEFAULT_SETTINGS_PATH.read_text(encoding="utf-8"))
-        shared_default = next(p for p in defaults["tasks"]["confirmation_presets"] if p["id"] == "preset_default")
-        assert presets.json()[0]['text'] == shared_default["text"]
+        assert presets.json()[0]['id'] == 'preset_default'
+        assert presets.json()[0]['text']
 
         created = client.post('/api/v1/videos/confirmation-presets', json={
             'name': '快速确认', 'text': '请按上述参数开始生成。',
@@ -1289,6 +1287,9 @@ def test_confirmation_presets_can_be_added_and_edited(tmp_path, monkeypatch):
             'name': '默认确认语', 'text': default_text,
         })
         assert default_updated.status_code == 200
+        assert client.get('/api/v1/videos/confirm-answer').json() == {'text': default_text}
+
+    with TestClient(application.app) as client:
         assert client.get('/api/v1/videos/confirm-answer').json() == {'text': default_text}
 
 

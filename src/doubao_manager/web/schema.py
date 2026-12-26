@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 
 from .config import CHAT_PAGE_URL, CONFIRM_ANSWER
-from .models import BrowserZoomSetting, SharedConfirmationPreset
+from .models import BrowserZoomSetting
 from .utils import ts
 
 
@@ -29,19 +29,6 @@ def read_browser_zoom_percent(db) -> int:
         except ValueError:
             pass
     return 75
-
-
-def apply_confirmation_presets(conn, presets: list[SharedConfirmationPreset]) -> None:
-    stamp = ts()
-    conn.executemany(
-        "INSERT INTO confirmation_presets(id,name,text,created_at,updated_at) VALUES(?,?,?,?,?) "
-        "ON CONFLICT(id) DO UPDATE SET name=excluded.name,text=excluded.text,updated_at=excluded.updated_at "
-        "WHERE name<>excluded.name OR text<>excluded.text",
-        ((preset.id, preset.name, preset.text, stamp, stamp) for preset in presets),
-    )
-    ids = [preset.id for preset in presets]
-    placeholders = ",".join("?" for _ in ids)
-    conn.execute(f"DELETE FROM confirmation_presets WHERE id NOT IN ({placeholders})", ids)
 
 
 def ensure_schema(db) -> None:

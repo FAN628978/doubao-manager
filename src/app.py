@@ -29,8 +29,7 @@ from doubao_manager.chrome_runtime import (
     resolve_project_chrome,
     set_doubao_zoom_preferences,
 )
-from doubao_manager.web.models import ConfirmationPresetConfig
-from doubao_manager.web.schema import apply_confirmation_presets, read_browser_zoom_percent
+from doubao_manager.web.schema import read_browser_zoom_percent
 
 from doubao_manager.windows_taskbar import (
     account_title_prefix,
@@ -39,7 +38,6 @@ from doubao_manager.windows_taskbar import (
 
 SOURCE_DIR = Path(__file__).resolve().parent
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else SOURCE_DIR.parent
-DEFAULT_SETTINGS_PATH = APP_DIR / "settings.defaults.json"
 MAC_DATA_HOME = os.getenv("DOUBAO_MAC_DATA_HOME")
 BASE_DIR = Path(MAC_DATA_HOME).expanduser().resolve() if MAC_DATA_HOME else APP_DIR
 STATIC_DIR = SOURCE_DIR / "static"
@@ -184,12 +182,6 @@ async def lifespan(app: FastAPI):
     init_db()
     from web_api import recover_interrupted_jobs
     recover_interrupted_jobs(db, base_dir=BASE_DIR)
-    if DEFAULT_SETTINGS_PATH.is_file():
-        defaults = json.loads(DEFAULT_SETTINGS_PATH.read_text(encoding="utf-8-sig"))
-        presets = ConfirmationPresetConfig.model_validate(defaults.get("tasks", {})).confirmation_presets
-        if presets is not None:
-            with db() as conn:
-                apply_confirmation_presets(conn, presets)
     playwright_runtime = await async_playwright().start()
     resume_queue = getattr(app.state, "video_resume_queue", None)
     if resume_queue is not None:

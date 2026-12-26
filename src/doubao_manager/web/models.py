@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from .config import DEFAULT_VIDEO_SUBMIT_ENTRY
 
@@ -121,24 +121,6 @@ class IgnoreQuotaSetting(BaseModel):
 
 class AutoSwitchOnExceptionSetting(BaseModel):
     auto_switch_on_exception: bool
-
-
-class SharedConfirmationPreset(ConfirmationPresetInput):
-    id: str = Field(pattern=r"^preset_[A-Za-z0-9_-]+$", max_length=80)
-
-
-class ConfirmationPresetConfig(BaseModel):
-    confirmation_presets: list[SharedConfirmationPreset] | None = None
-
-    @field_validator("confirmation_presets")
-    @classmethod
-    def check_preset_ids(cls, presets):
-        if presets is None:
-            return presets
-        ids = {preset.id for preset in presets}
-        if "preset_default" not in ids or len(ids) != len(presets):
-            raise ValueError("确认语预设必须包含 preset_default，且每个 ID 必须唯一")
-        return presets
 
 
 class ConfirmationSendRequest(BaseModel):

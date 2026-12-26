@@ -50,7 +50,6 @@ try {
         -Destination $packageDir -Recurse -Force
 
     # The release ZIP excludes data. Existing local data is restored after compression.
-    Copy-Item -LiteralPath (Join-Path $projectDir "settings.defaults.json") -Destination $packageDir
     Set-Content -LiteralPath (Join-Path $packageDir "README.txt") -Encoding UTF8 -Value @"
 Doubao Account Desk Portable
 
