@@ -28,6 +28,13 @@ USER_CANCELED = "USER_CANCELED"
 DAILY_QUOTA_EXHAUSTED = "DAILY_VIDEO_QUOTA_EXHAUSTED"
 DAILY_QUOTA_NOTICE = "今日视频生成免费额度已用完"
 MODEL_SUBMISSION_UNSUPPORTED = "MODEL_SUBMISSION_UNSUPPORTED"
+# The default keeps the existing model-rejection detection behavior while allowing
+# operators to replace it from the task settings panel.
+DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN = (
+    r"(?=.*seedance\s*2\s*\.\s*0\s*fast)"
+    r"(?=.*(?:没办法|无法|不能|不支持|不可)[\s\S]{0,40}(?:直接)?(?:调用|执行|提交))"
+    r"(?=.*(?:视频生成|生成视频|模型|提交操作))"
+)
 
 # Doubao web drives video generation as a chat conversation. Observed on 2026-10-28:
 # the assistant echoes the parsed parameters and waits for the user to confirm before

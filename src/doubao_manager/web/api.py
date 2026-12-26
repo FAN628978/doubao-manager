@@ -37,6 +37,7 @@ from .config import (
     MAX_IMAGE,
     MAX_VIDEO,
     MODEL_SUBMISSION_UNSUPPORTED,
+    DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN,
     DEFAULT_VIDEO_MODEL,
     DEFAULT_VIDEO_SUBMIT_ENTRY,
     MODES,
@@ -49,7 +50,7 @@ from .config import (
 from .models import (
     AutoDispatchIntervalSetting,
     AutoDispatchSetting,
-    AutoSwitchOnExceptionSetting,
+    AccountSwitchSetting,
     BrowserZoomSetting,
     ConfirmationPresetInput,
     ConfirmationReplySetting,
@@ -772,14 +773,25 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return bool(row) and str(row["value"]).strip().lower() in ("1", "true", "yes", "on")
 
 
-    def local_auto_switch_on_exception() -> bool:
+    def account_switch_settings() -> dict:
         with db() as c:
-            row = c.execute(
-                "SELECT value FROM local_settings WHERE key='auto_switch_on_exception'"
-            ).fetchone()
-        return bool(row) and str(row["value"]).strip().lower() in (
-            "1", "true", "yes", "on"
-        )
+            rows = c.execute(
+                "SELECT key,value FROM local_settings WHERE key IN "
+                "('account_switch_detection_pattern','account_switch_max_switches')"
+            ).fetchall()
+        values = {row["key"]: row["value"] for row in rows}
+        try:
+            max_switches = max(0, int(values.get("account_switch_max_switches", "1")))
+        except (TypeError, ValueError):
+            max_switches = 1
+        pattern = str(values.get("account_switch_detection_pattern") or "").strip()
+        if not pattern:
+            pattern = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
+        try:
+            re.compile(pattern)
+        except re.error:
+            pattern = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
+        return {"detection_pattern": pattern, "max_switches": max_switches}
 
     @app.get("/api/settings/video-submit-mode", tags=["Local Settings"])
     async def get_video_submit_mode():
@@ -1002,24 +1014,24 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return {"ignore_quota_check": payload.ignore_quota_check}
 
 
-    @app.get("/api/settings/auto-switch-on-exception", tags=["Local Settings"])
-    async def get_auto_switch_on_exception_setting():
+    @app.get("/api/settings/account-switch", tags=["Local Settings"])
+    async def get_account_switch_setting():
         ensure_schema()
-        return {"auto_switch_on_exception": local_auto_switch_on_exception()}
+        return account_switch_settings()
 
-    @app.put("/api/settings/auto-switch-on-exception", tags=["Local Settings"])
-    async def update_auto_switch_on_exception_setting(
-        payload: AutoSwitchOnExceptionSetting,
-    ):
+    @app.put("/api/settings/account-switch", tags=["Local Settings"])
+    async def update_account_switch_setting(payload: AccountSwitchSetting):
         ensure_schema()
         with db() as c:
-            c.execute(
-                "INSERT INTO local_settings(key,value) "
-                "VALUES('auto_switch_on_exception',?) "
+            c.executemany(
+                "INSERT INTO local_settings(key,value) VALUES(?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                ("1" if payload.auto_switch_on_exception else "0",),
+                [
+                    ("account_switch_detection_pattern", payload.detection_pattern),
+                    ("account_switch_max_switches", str(payload.max_switches)),
+                ],
             )
-        return {"auto_switch_on_exception": payload.auto_switch_on_exception}
+        return account_switch_settings()
 
     def fingerprint(req):
         # Display naming is metadata, not generation input; changing it must not break
@@ -1439,8 +1451,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return next_at
 
     async def worker(
-        jobid, req, avoid_account_id: str = "", auto_switch_allowed: bool = True,
-        *, operator_action: bool = False,
+        jobid, req, avoid_account_id: str = "", *, operator_action: bool = False,
     ):
         heartbeat_stop = asyncio.Event()
         heartbeat_task = None
@@ -1617,6 +1628,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
                 req._submit_entry = local_video_submit_entry()
                 try:
+                    switch_settings = account_switch_settings()
+                    req._account_switch_detection_pattern = switch_settings["detection_pattern"]
                     result = await perform(
                         ctx, req, assets, target, status, page_url, binding,
                         on_manual_ready=manual_ready,
@@ -1669,13 +1682,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             elif (
                 worker_error_code
                 and not recovering_download
-                and auto_switch_allowed
-                and (
-                    local_auto_switch_on_exception()
-                    # 豆包明确拒绝当前账号执行 Seedance 2.0 Fast 时，按任务指令
-                    # 直接换号重跑，不要求额外打开通用异常换号开关。
-                    or worker_error_code == MODEL_SUBMISSION_UNSUPPORTED
-                )
+                and worker_error_code == MODEL_SUBMISSION_UNSUPPORTED
             ):
                 await auto_switch_after_exception(
                     jobid,
@@ -2190,7 +2197,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         return create_generation(req)
 
     def start_worker(
-        jobid, req, avoid_account_id: str = "", auto_switch_allowed: bool = True,
+        jobid, req, avoid_account_id: str = "",
         *, force_automatic: bool = False, bypass_processing_limit: bool = False,
     ):
         """Admit a queued job to the processing queue.
@@ -2252,7 +2259,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     (jobid,),
                 )
         pending[jobid] = asyncio.create_task(
-            worker(jobid, req, avoid_account_id, auto_switch_allowed, operator_action=bypass_processing_limit)
+            worker(jobid, req, avoid_account_id, operator_action=bypass_processing_limit)
         )
 
     @app.get("/api/v1/videos/generations/{jobid}",tags=["Doubao Web Video"])
@@ -2871,6 +2878,33 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             ) from exc
         prepared_pages.pop(jobid, None)
 
+    def claim_auto_switch(jobid: str, error_code: str) -> bool:
+        """Consume one task-level automatic account-switch attempt."""
+        limit = account_switch_settings()["max_switches"]
+        now = ts()
+        with db() as c:
+            row = c.execute(
+                "SELECT status,auto_switch_count FROM jobs j "
+                "JOIN video_web_jobs w ON w.job_id=j.id WHERE j.id=?",
+                (jobid,),
+            ).fetchone()
+            if not row:
+                return False
+            count = int(row["auto_switch_count"] or 0)
+            if count >= limit:
+                c.execute(
+                    "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
+                    (jobid, row["status"],
+                     f"自动换号已达到上限（{limit} 次），异常 {error_code} 转人工处理", now),
+                )
+                return False
+            c.execute(
+                "UPDATE video_web_jobs SET auto_switch_count=COALESCE(auto_switch_count,0)+1 "
+                "WHERE job_id=?",
+                (jobid,),
+            )
+        return True
+
     async def retry_after_daily_video_quota(jobid: str, account_id: str) -> None:
         lock = restart_locks.setdefault(jobid, asyncio.Lock())
         if lock.locked():
@@ -2884,6 +2918,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 and not item["web"]["operator_takeover"]
             ):
                 try:
+                    if not claim_auto_switch(jobid, DAILY_QUOTA_EXHAUSTED):
+                        return
                     clear_job_account_quota(jobid, clear_exhausted_mark=False)
                     async with dispatch_and_refresh_timer():
                         await restart_with_new_account(jobid, account_id)
@@ -2911,6 +2947,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             async with lock, dispatch_and_refresh_timer():
                 if detail(jobid)["web"].get("operator_takeover"):
                     return
+                if not claim_auto_switch(jobid, error_code):
+                    return
                 close_original_window = error_code == MODEL_SUBMISSION_UNSUPPORTED
                 if close_original_window:
                     await close_previous_browser_before_restart(jobid, previous_account_id)
@@ -2931,7 +2969,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         "VALUES(?,?,?,?)",
                         (
                             jobid, "queued",
-                            f"遇到异常 {error_code}，已自动换号并重新执行（本轮最多一次）",
+                            f"遇到可识别异常 {error_code}，已自动换号并重新执行",
                             ts(),
                         ),
                     )
@@ -2939,7 +2977,6 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     jobid,
                     req,
                     previous_account_id or avoid_account_for(jobid),
-                    auto_switch_allowed=False,
                 )
         except Exception as exc:
             logger.exception("Automatic account switch failed for job %s", jobid)
@@ -3956,7 +3993,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 and web["result_card_index"] is not None and not web["operator_takeover"])
 
     async def recall_bound_result(jobid: str, account_id: str, token: str, preserve_downloaded: bool,
-                                  operator_action: bool, recovery_error: ReviewNeeded | None = None):
+                                  operator_action: bool, recovery_error: ReviewNeeded | None = None,
+                                  detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN):
         if recovery_error:
             now = ts()
             with db() as c:
@@ -4027,7 +4065,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                             "WHERE job_id=?",
                             (ts(), jobid),
                         )
-                    state = await read_state(page)
+                    state = (
+                        await read_state(page, detection_pattern)
+                        if detection_pattern != DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
+                        else await read_state(page)
+                    )
                     text = state.get("text") or ""
                     if re.search(r"登录后才能|请先登录|扫码登录", text):
                         raise ReviewNeeded("LOGIN_REQUIRED", "召回时发现账号需要重新登录")
@@ -4040,7 +4082,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         check_daily_video_quota(state)
                         check_unsupported_model_submission(state)
                     if await dismiss_blocking_dialogs(page):
-                        state = await read_state(page)
+                        state = (
+                            await read_state(page, detection_pattern)
+                            if detection_pattern != DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
+                            else await read_state(page)
+                        )
                     if expected_session and session_binding(state.get("url"))[1] != expected_session:
                         raise ReviewNeeded("RESULT_BINDING_MISSING", "当前网页与原任务会话不一致，请人工核对")
                     if state["failed"]:
@@ -4102,13 +4148,20 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         daily_quota_exhausted = False
         unsupported_model_submission = False
         try:
+            detection_pattern = account_switch_settings()["detection_pattern"]
             try:
-                page = await recall_bound_result(jobid, account_id, token, preserve_downloaded, operator_action)
+                page = await recall_bound_result(
+                    jobid, account_id, token, preserve_downloaded, operator_action,
+                    detection_pattern=detection_pattern,
+                )
             except ReviewNeeded as error:
                 if preserve_downloaded or not can_resume_download(jobid, error):
                     raise
                 recovering_download = True
-                page = await recall_bound_result(jobid, account_id, token, False, operator_action, error)
+                page = await recall_bound_result(
+                    jobid, account_id, token, False, operator_action, error,
+                    detection_pattern=detection_pattern,
+                )
             download_succeeded = True
         except ReviewNeeded as e:
             if preserve_downloaded:

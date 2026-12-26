@@ -10,7 +10,8 @@ from pathlib import Path
 SETTING_KEYS = (
     "accepting_tasks",
     "next_task_timer",
-    "auto_switch_on_exception",
+    "account_switch_detection_pattern",
+    "account_switch_max_switches",
     "browser_zoom_percent",
     "default_confirmation_preset_id",
     "ignore_quota_check",

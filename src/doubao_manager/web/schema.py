@@ -78,6 +78,7 @@ def ensure_schema(db) -> None:
                 avoid_account_id TEXT DEFAULT '',
                 excluded_account_id TEXT DEFAULT '',
                 excluded_account_ids TEXT DEFAULT '[]',
+                auto_switch_count INTEGER NOT NULL DEFAULT 0,
                 bypass_processing_limit INTEGER DEFAULT 0,
                 extension_binding_token TEXT DEFAULT '',
                 operator_takeover INTEGER DEFAULT 0,
@@ -177,6 +178,7 @@ def ensure_schema(db) -> None:
             ("excluded_account_id", "TEXT DEFAULT ''"),
             # 记录本任务已经尝试过的全部账号，避免连续换号时在两个账号间往返。
             ("excluded_account_ids", "TEXT DEFAULT '[]'"),
+            ("auto_switch_count", "INTEGER NOT NULL DEFAULT 0"),
             # 交给调度器的时刻：排队任务在拿到名额前状态仍是 queued，靠它区分
             # “还没人工放行”和“已放行、正在等名额/账号”（见 start_worker）。
             ("dispatched_at", "TEXT DEFAULT ''"),
@@ -202,6 +204,9 @@ def ensure_schema(db) -> None:
             "ON video_web_jobs(extension_binding_token) "
             "WHERE extension_binding_token!=''"
         )
+        # The former exception-wide switch was removed. Do not retain a stale
+        # local setting that could be mistaken for an active policy.
+        c.execute("DELETE FROM local_settings WHERE key='auto_switch_on_exception'")
 
         # Backfill historical jobs. session_url is only populated from a recognizable
         # chat URL; unsupported generic pages are left untouched for explicit review.

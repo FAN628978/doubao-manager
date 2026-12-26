@@ -181,9 +181,18 @@
     </section>
 
     <section class="settings-section">
-      <div class="settings-section-head"><div><span class="settings-index">04</span><strong>异常处理</strong></div><p>设置自动化异常发生后的恢复策略</p></div>
+      <div class="settings-section-head"><div><span class="settings-index">04</span><strong>换号识别</strong></div><p>只对匹配豆包回复的任务自动换号，其他异常转人工处理</p></div>
       <div class="task-setting-grid">
-        <div class="setting-card"><div class="setting-card-title"><label for="autoSwitchOnExceptionSettingToggle">异常自动换号</label><label class="switch-control" for="autoSwitchOnExceptionSettingToggle"><input type="checkbox" id="autoSwitchOnExceptionSettingToggle" onchange="setAutoSwitchOnExceptionSetting(this.checked)" aria-describedby="autoSwitchOnExceptionSettingHint"><span class="switch-track" aria-hidden="true"></span></label></div><div class="setting-switch-copy"><strong>遇到异常后换号自动执行</strong><span id="autoSwitchOnExceptionSettingState">已关闭 · 异常任务不自动换号</span></div><small id="autoSwitchOnExceptionSettingHint">开启后保留原账号窗口，并按原任务参数自动重跑一次。</small></div>
+        <div class="setting-card setting-card-full">
+          <div class="setting-card-title"><label for="accountSwitchDetectionPatternSetting">豆包回复识别条件</label></div>
+          <textarea id="accountSwitchDetectionPatternSetting" rows="3" maxlength="2000" placeholder="输入正则表达式"></textarea>
+          <small>匹配豆包最后一条助手回复时触发换号，按不区分大小写的正则表达式匹配。</small>
+        </div>
+        <div class="setting-card">
+          <div class="setting-card-title"><label for="accountSwitchMaxSetting">自动换号次数上限</label></div>
+          <div class="setting-number"><input id="accountSwitchMaxSetting" type="number" min="0" step="1" value="1" required><span>次</span></div>
+          <small>按单个任务累计计算，设置为 0 表示不自动换号。</small>
+        </div>
       </div>
     </section>
 

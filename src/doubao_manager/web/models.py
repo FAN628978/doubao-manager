@@ -12,6 +12,7 @@ VideoSubmitEntry = Literal["home", "ai_creation"]
 class VideoRequest(BaseModel):
     # 本机执行时选择的网页入口，与外部请求及其幂等指纹无关。
     _submit_entry: VideoSubmitEntry = PrivateAttr(default=DEFAULT_VIDEO_SUBMIT_ENTRY)
+    _account_switch_detection_pattern: str = PrivateAttr(default="")
 
     # 外部 H3 任务可指定稳定 ID（例如 H3 8758 对应 job_8758）。
     job_id: Optional[str] = Field(default=None, pattern=r"^job_[1-9]\d*$", max_length=64)
@@ -119,8 +120,19 @@ class IgnoreQuotaSetting(BaseModel):
     ignore_quota_check: bool
 
 
-class AutoSwitchOnExceptionSetting(BaseModel):
-    auto_switch_on_exception: bool
+class AccountSwitchSetting(BaseModel):
+    detection_pattern: str = Field(min_length=1, max_length=2000)
+    max_switches: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_detection_pattern(self):
+        import re
+
+        try:
+            re.compile(self.detection_pattern)
+        except re.error as exc:
+            raise ValueError(f"识别条件不是有效的正则表达式: {exc}") from exc
+        return self
 
 
 class ConfirmationSendRequest(BaseModel):

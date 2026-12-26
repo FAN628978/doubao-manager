@@ -12,8 +12,8 @@
   state.videoSubmitEntry='home';
   state.videoModel='Seedance 2.0 Fast';
   state.browserZoomPercent=75;
-  state.autoSwitchOnException=false;
-  state.settingAutoSwitchOnException=false;
+  state.accountSwitchDetectionPattern='';
+  state.accountSwitchMaxSwitches=1;
   state.selectedAccountIds=new Set();
   state.accountBatch=null;
   const viewNames = {overview:'工作概览',accounts:'账号管理',jobs:'分镜任务',integration:'API 接入'};
@@ -171,12 +171,12 @@
   let refreshing=null;
   async function loadState(){
     const [accounts,jobs,stats,settings,acceptanceSettings,timerSettings,scheduledDispatchSettings,
-      modelSettings,limitSettings,autoSwitchSettings,entrySettings,zoomSettings,confirmationReplySettings]=await Promise.all([
+      modelSettings,limitSettings,accountSwitchSettings,entrySettings,zoomSettings,confirmationReplySettings]=await Promise.all([
       api('/api/accounts'),api('/api/jobs'),api('/api/stats'),
       api('/api/settings/video-submit-mode'),api('/api/settings/task-acceptance'),
       api('/api/settings/next-task-timer'),api('/api/settings/scheduled-dispatch'),
       api('/api/settings/video-models'),api('/api/settings/processing-limit'),
-      api('/api/settings/auto-switch-on-exception'),api('/api/settings/video-submit-entry'),
+      api('/api/settings/account-switch'),api('/api/settings/video-submit-entry'),
       api('/api/settings/browser-zoom'),api('/api/settings/confirmation-reply')
     ]);
     state.accounts=accounts;
@@ -194,7 +194,9 @@
     state.videoModel=modelSettings.model||'Seedance 2.0 Fast';
     state.browserZoomPercent=zoomSettings.zoom_percent;
     state.processingLimit=Number(limitSettings.processing_limit)||0;
-    state.autoSwitchOnException=Boolean(autoSwitchSettings.auto_switch_on_exception);
+    state.accountSwitchDetectionPattern=accountSwitchSettings.detection_pattern||'';
+    state.accountSwitchMaxSwitches=Number(accountSwitchSettings.max_switches);
+    if(!Number.isFinite(state.accountSwitchMaxSwitches))state.accountSwitchMaxSwitches=1;
     state.confirmationPresetId=confirmationReplySettings.preset_id||'preset_default';
     const existing=new Set(jobs.map(j=>j.id));
     state.selectedJobIds=new Set([...state.selectedJobIds].filter(id=>existing.has(id)));
@@ -232,8 +234,6 @@
     if(active&&['INPUT','TEXTAREA','SELECT'].includes(active.tagName)&&active.dataset.freezeRefresh==='1')return true;
     return false;
   }
-  function renderAutoSwitchOnExceptionSettingToggle(){const toggle=$('autoSwitchOnExceptionSettingToggle'),status=$('autoSwitchOnExceptionSettingState');if(!toggle||!status)return;const active=state.settingAutoSwitchOnException;toggle.checked=active;status.textContent=active?'已开启 · 首次异常自动换号执行':'已关闭 · 异常任务不自动换号'}
-  function setAutoSwitchOnExceptionSetting(active){state.settingAutoSwitchOnException=Boolean(active);renderAutoSwitchOnExceptionSettingToggle()}
   function renderAutomationSettingToggles(){const acceptanceToggle=$('taskAcceptanceSettingToggle'),acceptanceState=$('taskAcceptanceSettingState'),acceptanceFlow=$('acceptanceFlowState'),dispatchToggle=$('autoDispatchSettingToggle'),dispatchState=$('autoDispatchSettingState'),executionToggle=$('autoExecutionSettingToggle'),executionState=$('autoExecutionSettingState'),dispatchFlow=$('dispatchFlowState'),executionFlow=$('executionFlowState');if(acceptanceToggle){acceptanceToggle.checked=state.settingAcceptingTasks;acceptanceState.textContent=state.settingAcceptingTasks?'接受中 · 新任务可以正常提交':'已停止 · 拒绝接收新任务'}if(acceptanceFlow){acceptanceFlow.textContent=state.settingAcceptingTasks?'接受新任务':'停止接收任务';acceptanceFlow.classList.toggle('flow-start',state.settingAcceptingTasks);acceptanceFlow.classList.toggle('flow-stop',!state.settingAcceptingTasks)}if(dispatchToggle){dispatchToggle.checked=state.settingAutoDispatch;dispatchState.textContent=state.settingAutoDispatch?'已开启 · 有并发名额时放行':'已关闭 · 新任务先进入待处理'}if(executionToggle){executionToggle.checked=state.settingAutoExecution;executionState.textContent=state.settingAutoExecution?'已开启 · 脚本自动发送并完成流程':'已关闭 · 准备页面后等待人工发送'}if(dispatchFlow)dispatchFlow.textContent=state.settingAutoDispatch?'按全局倒计时放行':'等待手动放行';if(executionFlow)executionFlow.textContent=(state.settingAutoDispatch || state.settingAutoExecution)?'自动执行完整流程':'准备后人工发送'}
   function setTaskAcceptanceSetting(active){state.settingAcceptingTasks=Boolean(active);renderAutomationSettingToggles()}
   function setAutoDispatchSetting(active){state.settingAutoDispatch=Boolean(active);renderAutomationSettingToggles()}
@@ -263,7 +263,6 @@
     state.settingAutoDispatch=state.autoDispatchEnabled;
     state.settingScheduledDispatch=state.scheduledDispatchEnabled;
     state.settingAutoExecution=state.submitMode==='auto';
-    state.settingAutoSwitchOnException=state.autoSwitchOnException;
     $('videoSubmitEntrySetting').value=state.videoSubmitEntry;
     $('videoModelSetting').value=state.videoModel;
     state.browserZoomAtOpen=state.browserZoomPercent;
@@ -273,7 +272,8 @@
     $('scheduledDispatchTimeSetting').value=state.scheduledDispatchTime;
     renderAutomationSettingToggles();
     renderScheduledDispatchSetting();
-    renderAutoSwitchOnExceptionSettingToggle();
+    $('accountSwitchDetectionPatternSetting').value=state.accountSwitchDetectionPattern;
+    $('accountSwitchMaxSetting').value=String(state.accountSwitchMaxSwitches);
     try{
       await loadConfirmationPresets();
       renderAutoConfirmationReplySetting();
@@ -351,14 +351,17 @@
     const videoModel=$('videoModelSetting').value;
     const zoomPercent=$('browserZoomSetting').valueAsNumber;
     const limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0));
-    const autoSwitchOnException=Boolean(state.settingAutoSwitchOnException);
+    const accountSwitchDetectionPattern=$('accountSwitchDetectionPatternSetting').value.trim();
+    const accountSwitchMaxSwitches=Math.max(0,Math.trunc(Number($('accountSwitchMaxSetting').value)||0));
     const confirmationPresetId=$('autoConfirmationPresetSetting').value;
     const confirmationPreset=state.confirmationPresets.find(p=>p.id===confirmationPresetId);
     const confirmationText=$('autoConfirmationTextSetting').value.trim();
     if(!confirmationPreset||!confirmationText){toast('\u8bf7\u586b\u5199\u81ea\u52a8\u56de\u590d\u8bed\u5e76\u9009\u62e9\u9884\u8bbe\u3002',true);return;}
+    if(!accountSwitchDetectionPattern){toast('请填写豆包回复识别条件。',true);return;}
+    try{new RegExp(accountSwitchDetectionPattern,'i')}catch{toast('豆包回复识别条件不是有效的正则表达式。',true);return;}
     try{
       const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,
-        limitResult,autoSwitchResult,entryResult,zoomResult,confirmationPresetResult,confirmationReplyResult]=await Promise.all([
+        limitResult,accountSwitchResult,entryResult,zoomResult,confirmationPresetResult,confirmationReplyResult]=await Promise.all([
         api('/api/settings/task-acceptance',{method:'PUT',body:JSON.stringify({accepting_tasks:acceptingTasks})}),
         saveGlobalTimer(autoDispatch,dispatchInterval),
         api('/api/settings/scheduled-dispatch',{method:'PUT',body:JSON.stringify({
@@ -367,7 +370,7 @@
         api('/api/settings/video-submit-mode',{method:'PUT',body:JSON.stringify({submit_mode:mode})}),
         api('/api/settings/video-models',{method:'PUT',body:JSON.stringify({model:videoModel})}),
         api('/api/settings/processing-limit',{method:'PUT',body:JSON.stringify({processing_limit:limit})}),
-        api('/api/settings/auto-switch-on-exception',{method:'PUT',body:JSON.stringify({auto_switch_on_exception:autoSwitchOnException})}),
+        api('/api/settings/account-switch',{method:'PUT',body:JSON.stringify({detection_pattern:accountSwitchDetectionPattern,max_switches:accountSwitchMaxSwitches})}),
         api('/api/settings/video-submit-entry',{method:'PUT',body:JSON.stringify({submit_entry:videoSubmitEntry})}),
         zoomPercent===state.browserZoomAtOpen?null:api('/api/settings/browser-zoom',{
           method:'PUT',body:JSON.stringify({zoom_percent:zoomPercent})
@@ -389,12 +392,13 @@
       state.videoModel=modelResult.model;
       if(zoomResult)state.browserZoomPercent=zoomResult.zoom_percent;
       state.processingLimit=limitResult.processing_limit;
-      state.autoSwitchOnException=Boolean(autoSwitchResult.auto_switch_on_exception);
+      state.accountSwitchDetectionPattern=accountSwitchResult.detection_pattern;
+      state.accountSwitchMaxSwitches=Number(accountSwitchResult.max_switches);
       state.confirmationPresetId=confirmationReplyResult.preset_id;
       const updatedPreset=state.confirmationPresets.find(p=>p.id===confirmationPresetId);
       if(updatedPreset)updatedPreset.text=confirmationPresetResult.text;
       closeModal('submitModeModal');
-      toast(`设置已保存：${state.acceptingTasks?'接受任务':'停止接收'}；全局定时${state.autoDispatchEnabled?'已开启':'已关闭'}（${state.autoDispatchIntervalSeconds} 秒），每日定时调度${state.scheduledDispatchEnabled?` ${state.scheduledDispatchTime}`:'已关闭'}，自动执行${state.submitMode==='auto'?'已开启':'已关闭'}，异常自动换号${state.autoSwitchOnException?'已开启':'已关闭'}`);
+      toast(`设置已保存：${state.acceptingTasks?'接受任务':'停止接收'}；全局定时${state.autoDispatchEnabled?'已开启':'已关闭'}（${state.autoDispatchIntervalSeconds} 秒），每日定时调度${state.scheduledDispatchEnabled?` ${state.scheduledDispatchTime}`:'已关闭'}，自动执行${state.submitMode==='auto'?'已开启':'已关闭'}，自动换号上限 ${state.accountSwitchMaxSwitches} 次`);
     }catch(err){
       toast(err.message,true);
     }

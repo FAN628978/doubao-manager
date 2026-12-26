@@ -19,6 +19,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from .config import (
     ACTIVE,
     ASSISTANT_MESSAGE,
+    DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN,
     CHAT_PAGE_URL,
     CLEAN_MEDIA_MARKS,
     CONFIRM_ANSWER,
@@ -648,7 +649,7 @@ async def upload_slot(page, role: str, paths: list[Path]):
         raise ReviewNeeded("UPLOAD_COUNT_MISMATCH", f"{role}成功数量不正确")
 
 
-async def read_state(page):
+async def read_state(page, detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN):
     """UI-only snapshot. Multiple historical videos may coexist with a new result.
 
     Doubao mounts no <video> for a finished result until the card is opened, so
@@ -679,10 +680,13 @@ async def read_state(page):
       const text = (document.body?.innerText || '').slice(-5500);
       const scope = lastText || text.slice(-1500);
       const hasQuotaNotice = value => (value || '').replace(/\s+/g, '').includes(cfg.dailyQuotaNotice);
-      const unsupportedModelSubmission =
-        /seedance\s*2\s*\.\s*0\s*fast/i.test(lastText) &&
-        /(?:没办法|无法|不能|不支持|不可).{0,40}(?:直接)?(?:调用|执行|提交)/i.test(lastText) &&
-        /(?:视频生成|生成视频|模型|提交操作)/i.test(lastText);
+      let unsupportedModelSubmission = false;
+      try {
+        unsupportedModelSubmission = new RegExp(cfg.accountSwitchDetectionPattern, 'i').test(lastText);
+      } catch (_) {
+        // The API validates the setting. Keep a page snapshot usable if a stale
+        // setting was written by an older client or a manual database edit.
+      }
       const dailyQuotaExhausted = hasQuotaNotice(last?.innerText) ||
         (hasQuotaNotice(text) && (
           Array.from(document.querySelectorAll('[role="alert"],[role="status"],[role="dialog"],[aria-modal="true"]'))
@@ -708,7 +712,15 @@ async def read_state(page):
                  cards > 0 || !!document.querySelector('[data-generation-status="completed"]')};
     }""", {"messageSel": ASSISTANT_MESSAGE, "cardSel": VIDEO_CARD,
            "confirmAsk": CONFIRM_ASK, "started": GENERATION_STARTED,
-           "dailyQuotaNotice": DAILY_QUOTA_NOTICE})
+           "dailyQuotaNotice": DAILY_QUOTA_NOTICE,
+           "accountSwitchDetectionPattern": detection_pattern or DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN})
+
+
+async def read_state_for_detection(page, detection_pattern: str):
+    """Keep the one-argument call shape for integrations that replace read_state."""
+    if detection_pattern == DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN:
+        return await read_state(page)
+    return await read_state(page, detection_pattern)
 
 
 def check_daily_video_quota(state):
@@ -1133,7 +1145,8 @@ def has_new_idle_reply(state, initial):
 
 
 async def wait_for_result(page, initial, target, on_status, confirmation_text: str,
-                          timeout_seconds=900, *, submitted_at=None):
+                          timeout_seconds=900, *, submitted_at=None,
+                          detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN):
     baseline_cards = int(initial.get("videoCards") or 0)
     known_urls = set(initial.get("videoUrls") or [initial.get("videoUrl")]) - {None}
     started_at = asyncio.get_running_loop().time()
@@ -1143,9 +1156,9 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
     checked_send_delay = False
     confirmation_probe_index = 0
     while asyncio.get_running_loop().time() < deadline:
-        s = await read_state(page)
+        s = await read_state_for_detection(page, detection_pattern)
         if await dismiss_blocking_dialogs(page):
-            s = await read_state(page)
+            s = await read_state_for_detection(page, detection_pattern)
         t = s["text"]
         if re.search(r"登录后才能|请先登录|扫码登录", t):
             raise ReviewNeeded("LOGIN_REQUIRED", "请在浏览器内人工登录")
@@ -1220,7 +1233,13 @@ async def persisted_url(page, starting):
 
 async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path, on_status, on_page,
                   on_binding=None, on_manual_ready=None, confirmation_text: str = "",
-                  close_on_success: bool = False, on_review_page=None):
+                  close_on_success: bool = False, on_review_page=None,
+                  detection_pattern: str | None = None):
+    detection_pattern = (
+        detection_pattern
+        or getattr(req, "_account_switch_detection_pattern", "")
+        or DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
+    )
     page = await ctx.new_page()  # New tab ensures previous videos not attributed to this job.
     try:
         await page.bring_to_front()
@@ -1253,7 +1272,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         except Exception:
             pass
         await page.wait_for_timeout(1200)
-        baseline = await read_state(page)
+        baseline = await read_state_for_detection(page, detection_pattern)
         if re.search(r"登录后才能|请先登录|扫码登录", baseline["text"]):
             raise ReviewNeeded("LOGIN_REQUIRED", "请在浏览器内人工登录")
         if re.search(r"人机验证|安全验证|验证码|captcha", baseline["text"], re.I):
@@ -1262,7 +1281,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         if re.search(r"额度不足|次数已用完|已达上限|请开通会员", baseline["text"]):
             raise ReviewNeeded("ACCOUNT_LIMIT", "账号额度不足；未提交任务，不自动换号")
         if await dismiss_blocking_dialogs(page):
-            baseline = await read_state(page)
+            baseline = await read_state_for_detection(page, detection_pattern)
         if creation_entry:
             await enter_creation_video_mode(page)
         else:
@@ -1291,7 +1310,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         prompt_text = normalize_prompt_newlines(translate_mention_markers(req.prompt))
         await editor.fill(prompt_text)  # Do not fake duration/ratio via prompt.
         before_submit = await read_composer_state(page)
-        initial = await read_state(page)
+        initial = await read_state_for_detection(page, detection_pattern)
         check_daily_video_quota(initial)
         if on_binding is not None:
             await on_binding(int(initial.get("videoCards") or 0))
@@ -1316,7 +1335,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         after = initial
         for _ in range(20):
             await page.wait_for_timeout(250)
-            after = await read_state(page)
+            after = await read_state_for_detection(page, detection_pattern)
             check_daily_video_quota(after)
             composer_after = await read_composer_state(page)
             prompt_cleared = bool(before_submit["prompt"]) and not composer_after["prompt"]
@@ -1339,7 +1358,8 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         await on_status("generating", "已经观察到提交迹象，等待生成")
         result = await wait_for_result(
             page, initial, target, on_status, confirmation_text,
-            timeout_seconds=float(os.getenv("DOUBAO_RESULT_TIMEOUT", "900")), submitted_at=submitted_at)
+            timeout_seconds=float(os.getenv("DOUBAO_RESULT_TIMEOUT", "900")), submitted_at=submitted_at,
+            detection_pattern=detection_pattern)
         if close_on_success:
             try:
                 await page.close()
