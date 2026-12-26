@@ -109,6 +109,14 @@ def select_candidates(kind):
             '[role="combobox"][aria-label*="时长"]', 'button[aria-label*="时长"]']
 
 
+RATIO_ALIASES = {
+    "16:9": ("横屏", "landscape", "widescreen"),
+    "9:16": ("竖屏", "portrait"),
+    "1:1": ("方形", "square"),
+    "4:3": ("标准", "standard"),
+}
+
+
 async def home_mode(page):
     """读取首页「对话/工作」分段控件的选中项；老版 UI 没有该控件时返回 None。
 
@@ -449,6 +457,8 @@ async def set_ui_option(page, kind, value):
             return
 
     names = [required, MODES.get(required, required)]
+    if kind == "ratio":
+        names.extend(RATIO_ALIASES.get(required, ()))
     if kind == "duration": names += [required + "秒", required + " 秒", required + "s", required + " s"]
     def option_text(value):
         return re.sub(r"\s+", "", value or "").replace("：", ":").replace("／", "/").replace("/", ":").lower()
@@ -470,12 +480,18 @@ async def set_ui_option(page, kind, value):
         # Some rollouts render ratio labels with a full-width colon or wrap the
         # label in a non-semantic element, so exact text selectors miss them.
         wanted = {option_text(name) for name in names}
-        candidates = page.locator('[role="option"],[role="menuitem"],[role="menuitemradio"],'
-                                  '[role="radio"],[data-testid*="ratio" i]')
+        candidates = page.locator('button,[role="option"],[role="menuitem"],[role="menuitemradio"],'
+                                  '[role="radio"],[data-testid*="ratio" i],[data-ratio],[data-value]')
         try:
             for i in range(min(await candidates.count(), 120)):
                 candidate = candidates.nth(i)
-                text = option_text(await candidate.inner_text())
+                text = option_text(" ".join(filter(None, (
+                    await candidate.inner_text(),
+                    await candidate.get_attribute("aria-label"),
+                    await candidate.get_attribute("title"),
+                    await candidate.get_attribute("data-ratio"),
+                    await candidate.get_attribute("data-value"),
+                ))))
                 matches = text in wanted or (
                     kind == "ratio" and any(value and value in text for value in wanted)
                 )
@@ -1188,6 +1204,10 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
                   on_binding=None, on_manual_ready=None, confirmation_text: str = "",
                   close_on_success: bool = False, on_review_page=None):
     page = await ctx.new_page()  # New tab ensures previous videos not attributed to this job.
+    try:
+        await page.bring_to_front()
+    except Exception:
+        pass
     # Keep the callback name for compatibility, but bind every task as soon as its
     # dedicated tab exists.  The caller can then address the exact page throughout
     # configuration, submission, generation and any later manual review.

@@ -49,13 +49,13 @@ document.querySelector('[data-testid="chat_input"] button').addEventListener('cl
 </script></body></html>'''
 
 
-def test_task_start_does_not_force_task_page_to_front():
+def test_task_start_brings_new_task_page_to_front():
     source = (
         Path(__file__).resolve().parents[1]
         / "src" / "doubao_manager" / "web" / "automation.py"
     ).read_text(encoding="utf-8")
     perform_body = source[source.index("async def perform("):]
-    assert "bring_to_front" not in perform_body
+    assert "await page.bring_to_front()" in perform_body
 
 
 @pytest.mark.parametrize('submit_mode', ['manual', 'auto'])
