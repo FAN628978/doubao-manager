@@ -450,6 +450,9 @@ async def set_ui_option(page, kind, value):
 
     names = [required, MODES.get(required, required)]
     if kind == "duration": names += [required + "秒", required + " 秒", required + "s", required + " s"]
+    def option_text(value):
+        return re.sub(r"\s+", "", value or "").replace("：", ":").replace("／", "/").replace("/", ":").lower()
+
     async def choose_visible_option():
         for name in names:
             for s in (f'[role="option"]:text-is("{name}")', f'[role="menuitem"]:text-is("{name}")',
@@ -464,6 +467,23 @@ async def set_ui_option(page, kind, value):
                 if await options.nth(i).is_visible():
                     await options.nth(i).click()
                     return True
+        # Some rollouts render ratio labels with a full-width colon or wrap the
+        # label in a non-semantic element, so exact text selectors miss them.
+        wanted = {option_text(name) for name in names}
+        candidates = page.locator('[role="option"],[role="menuitem"],[role="menuitemradio"],'
+                                  '[role="radio"],[data-testid*="ratio" i]')
+        try:
+            for i in range(min(await candidates.count(), 120)):
+                candidate = candidates.nth(i)
+                text = option_text(await candidate.inner_text())
+                matches = text in wanted or (
+                    kind == "ratio" and any(value and value in text for value in wanted)
+                )
+                if await candidate.is_visible() and matches:
+                    await candidate.click()
+                    return True
+        except Exception:
+            pass
         return False
 
     # Doubao keeps the combined ratio/duration popover open after choosing a
@@ -471,12 +491,21 @@ async def set_ui_option(page, kind, value):
     clicked = await choose_visible_option()
     if not clicked:
         await elt.click()
-        clicked = await choose_visible_option()
+        # The settings popover is mounted asynchronously on the live page. A
+        # one-shot lookup can miss the option while the animation is still
+        # running and incorrectly report that the requested ratio is absent.
+        deadline = asyncio.get_running_loop().time() + 3
+        while asyncio.get_running_loop().time() < deadline:
+            clicked = await choose_visible_option()
+            if clicked:
+                break
+            await page.wait_for_timeout(100)
     if not clicked: raise ReviewNeeded("SETTING_UNSUPPORTED", f"未找到{kind}={required}的菜单项")
     # Verify selected value is exposed in the collapsed control or its semantic value.
     observed = (await elt.get_attribute("aria-label") or "") + " " + (await elt.inner_text() or "")
     observed += " " + (await elt.get_attribute("data-value") or "")
-    if not any(k in observed for k in names):
+    observed_normalized = option_text(observed)
+    if not any(option_text(k) in observed_normalized for k in names):
         checked = await page.locator(f'[role="option"][aria-selected="true"]:text-is("{required}")').count()
         checked += await page.locator(f'[role="radio"][aria-checked="true"]:text-is("{required}")').count()
         if not checked: raise ReviewNeeded("SETTING_UNVERIFIED", f"{kind}选项点击后无法验证，停止提交")

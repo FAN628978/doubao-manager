@@ -202,6 +202,10 @@ def ensure_schema(db) -> None:
             ("operator_takeover", "INTEGER DEFAULT 0"),
             ("manual_confirmation_pending", "INTEGER DEFAULT 0"),
             ("takeover_status", "TEXT DEFAULT ''"),
+            # Explicitly distinguish a page that was only prepared from one
+            # whose prompt was actually submitted. This prevents a setup
+            # failure from being resumed by the confirmation action.
+            ("submission_state", "TEXT DEFAULT 'not_submitted'"),
         )
         for name, ddl in migrations:
             if name not in columns:

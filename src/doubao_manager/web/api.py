@@ -1576,6 +1576,11 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
                 async def page_url(url):
                     emit(jobid, "submitting", "任务页已记录", url=url)
+                    with db() as c:
+                        c.execute(
+                            "UPDATE video_web_jobs SET submission_state='submitted' WHERE job_id=?",
+                            (jobid,),
+                        )
 
                 async def binding(card_index):
                     with db() as c:
@@ -1594,6 +1599,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                             "session_id=?,result_card_index=? WHERE job_id=?",
                             (url, url, session_id,
                              int(state.get("videoCards") or 0), jobid),
+                        )
+                        c.execute(
+                            "UPDATE video_web_jobs SET submission_state='prepared' WHERE job_id=?",
+                            (jobid,),
                         )
                     emit(
                         jobid, MANUAL_WAIT,
@@ -2270,6 +2279,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         can_prepare = status in (
             "queued", MANUAL_WAIT, "confirming", "generating", "needs_review", "stopped"
         )
+        confirmation_ready = web.get("submission_state") == "submitted"
         first_key = "dispatch" if pending_status else "prepare"
         first_label = (
             "已放行 · 排队中" if dispatched
@@ -2298,7 +2308,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 "key": "confirm",
                 "label": "发送确认语",
                 "enabled": takeover or (
-                    status in (MANUAL_WAIT, "confirming", "needs_review") and has_page
+                    has_page and (
+                        status == MANUAL_WAIT
+                        or (status in ("confirming", "needs_review") and confirmation_ready)
+                    )
                 ),
                 "reason": "当前状态不能发送确认语",
                 "confirm": "确认向当前任务网页发送所选确认语？此操作可能继续视频生成。",
@@ -2789,6 +2802,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                              recall_state='', recall_token='', recall_started_at='',
                              dispatched_at='', bypass_processing_limit=0,
                              manual_confirmation_pending=0,operator_takeover=0,takeover_status='',
+                             submission_state='not_submitted',
                              phase='queued', phase_started_at=?, last_heartbeat_at=?{quota_reset}
                          WHERE job_id=?""", (now, now, jobid))
             if keep_previous_page:
@@ -3654,7 +3668,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     emit(jobid, "confirming", "已发送任务提示词，等待发送确认语", url=live)
                     with db() as c:
                         c.execute(
-                            "UPDATE video_web_jobs SET manual_confirmation_pending=1 WHERE job_id=?",
+                            "UPDATE video_web_jobs SET manual_confirmation_pending=1,"
+                            "submission_state='submitted' WHERE job_id=?",
                             (jobid,),
                         )
                     return detail(jobid)
@@ -3754,6 +3769,28 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 raise HTTPException(409, "账号额度不足，未发送")
             if await dismiss_blocking_dialogs(page):
                 state = await read_state(page)
+            # A setup failure can leave a live tab bound to a needs_review task.
+            # Sending a confirmation message in that tab may start a generation
+            # even though this task's prompt never left the composer. Only trust
+            # the persisted submitted marker, or a manual task whose page itself
+            # proves that its prompt was already sent.
+            if item["web"].get("submission_state") != "submitted":
+                bound_index = item["web"].get("result_card_index")
+                bound_index = int(bound_index) if bound_index is not None else -1
+                manually_sent = bool(
+                    item["status"] in (MANUAL_WAIT, "needs_review")
+                    and (
+                        state.get("awaitingConfirm")
+                        or state.get("generationStarted")
+                        or state.get("running")
+                        or (state.get("done") and int(state.get("videoCards") or 0) > bound_index)
+                    )
+                )
+                if not manually_sent:
+                    raise HTTPException(
+                        409,
+                        "任务提示词尚未确认提交，禁止发送确认语；请重新准备页面",
+                    )
             await send_composer_text(page, confirmation_text)
             how = f"composer:{confirmation_text}"
             verdict, _ = await wait_confirm_send(
