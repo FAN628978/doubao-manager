@@ -63,6 +63,7 @@ from .models import (
     ScheduledDispatchSetting,
     SubmitModeSetting,
     TaskAcceptanceSetting,
+    ThemeSetting,
     VideoModelSetting,
     VideoRequest,
     VideoSubmitEntry,
@@ -762,6 +763,14 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         model = str(row["value"]).strip() if row else DEFAULT_VIDEO_MODEL
         return model if model in VIDEO_MODELS else DEFAULT_VIDEO_MODEL
 
+    def local_theme() -> str:
+        with db() as c:
+            row = c.execute(
+                "SELECT value FROM local_settings WHERE key='theme'"
+            ).fetchone()
+        value = str(row["value"]).strip().lower() if row else "dark"
+        return value if value in ("dark", "light") else "dark"
+
     def apply_local_model(req: VideoRequest) -> None:
         req.model = local_video_model()
 
@@ -972,6 +981,22 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 (str(payload.zoom_percent),),
             )
         return payload
+
+    @app.get("/api/settings/theme", tags=["Local Settings"])
+    async def get_theme_setting() -> ThemeSetting:
+        ensure_schema()
+        return ThemeSetting(theme=local_theme())
+
+    @app.put("/api/settings/theme", tags=["Local Settings"])
+    async def update_theme_setting(payload: ThemeSetting) -> ThemeSetting:
+        ensure_schema()
+        with db() as c:
+            c.execute(
+                "INSERT INTO local_settings(key,value) VALUES('theme',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (payload.theme,),
+            )
+        return ThemeSetting(theme=local_theme())
 
     @app.get("/api/settings/processing-limit", tags=["Local Settings"])
     async def get_processing_limit():

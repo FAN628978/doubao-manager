@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Doubao Account Desk</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('doubao-theme')==='light'?'light':'dark'}catch{document.documentElement.dataset.theme='dark'}</script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -196,6 +197,19 @@
       </div>
     </section>
 
+    <section class="settings-section">
+      <div class="settings-section-head"><div><span class="settings-index">05</span><strong>界面外观</strong></div><p>设置工作台的显示主题</p></div>
+      <div class="task-setting-grid">
+        <div class="setting-card">
+          <div class="setting-card-title"><label for="themeSetting">主题模式</label></div>
+          <select class="setting-select" id="themeSetting">
+            <option value="dark">深色模式</option>
+            <option value="light">浅色模式</option>
+          </select>
+          <small>保存设置后立即应用，刷新页面后仍会保留。</small>
+        </div>
+      </div>
+    </section>
     <div class="settings-save-note"><span>i</span><p><strong>保存后立即生效</strong>关闭全局定时后，已放行的任务继续处理。</p></div>
   </div><div class="modal-foot"><button type="button" class="btn" onclick="closeModal('submitModeModal')">取消</button><button type="submit" class="btn primary">保存设置</button></div></form>
 </div></div>

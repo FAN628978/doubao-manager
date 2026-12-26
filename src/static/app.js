@@ -12,6 +12,7 @@
   state.videoSubmitEntry='home';
   state.videoModel='Seedance 2.0 Fast';
   state.browserZoomPercent=75;
+  state.theme='dark';
   state.accountSwitchDetectionPattern='';
   state.accountSwitchMaxSwitches=1;
   state.selectedAccountIds=new Set();
@@ -19,6 +20,12 @@
   const viewNames = {overview:'工作概览',accounts:'账号管理',jobs:'分镜任务',integration:'API 接入'};
   const statusLabels = {queued:['排队中','yellow'],ready:['待人工提交','blue'],opening:['打开页面','blue'],configuring:['配置参数','blue'],uploading:['上传素材','blue'],downloading:['下载视频','blue'],submitting:['提交中','blue'],confirming:['发送确认语','blue'],generating:['生成中','blue'],awaiting_manual_send:['待人工发送','yellow'],needs_review:['需人工处理','red'],downloaded:['已归档','green'],stopped:['已停止','gray']};
   const $ = (id) => document.getElementById(id);
+  function applyTheme(theme){
+    const value=theme==='light'?'light':'dark';
+    state.theme=value;
+    document.documentElement.dataset.theme=value;
+    try{localStorage.setItem('doubao-theme',value)}catch{}
+  }
   const buttonFeedback = new WeakMap();
   let pendingButtonInteraction = null;
   let interactionSequence = 0;
@@ -171,13 +178,13 @@
   let refreshing=null;
   async function loadState(){
     const [accounts,jobs,stats,settings,acceptanceSettings,timerSettings,scheduledDispatchSettings,
-      modelSettings,limitSettings,accountSwitchSettings,entrySettings,zoomSettings,confirmationReplySettings]=await Promise.all([
+      modelSettings,limitSettings,accountSwitchSettings,entrySettings,zoomSettings,themeSettings,confirmationReplySettings]=await Promise.all([
       api('/api/accounts'),api('/api/jobs'),api('/api/stats'),
       api('/api/settings/video-submit-mode'),api('/api/settings/task-acceptance'),
       api('/api/settings/next-task-timer'),api('/api/settings/scheduled-dispatch'),
       api('/api/settings/video-models'),api('/api/settings/processing-limit'),
       api('/api/settings/account-switch'),api('/api/settings/video-submit-entry'),
-      api('/api/settings/browser-zoom'),api('/api/settings/confirmation-reply')
+      api('/api/settings/browser-zoom'),api('/api/settings/theme'),api('/api/settings/confirmation-reply')
     ]);
     state.accounts=accounts;
     state.jobs=jobs;
@@ -193,6 +200,7 @@
     state.videoSubmitEntry=entrySettings.submit_entry;
     state.videoModel=modelSettings.model||'Seedance 2.0 Fast';
     state.browserZoomPercent=zoomSettings.zoom_percent;
+    applyTheme(themeSettings.theme);
     state.processingLimit=Number(limitSettings.processing_limit)||0;
     state.accountSwitchDetectionPattern=accountSwitchSettings.detection_pattern||'';
     state.accountSwitchMaxSwitches=Number(accountSwitchSettings.max_switches);
@@ -267,6 +275,7 @@
     $('videoModelSetting').value=state.videoModel;
     state.browserZoomAtOpen=state.browserZoomPercent;
     $('browserZoomSetting').value=String(state.browserZoomAtOpen);
+    $('themeSetting').value=state.theme;
     $('processingLimitSetting').value=String(state.processingLimit);
     $('autoDispatchIntervalSetting').value=String(state.autoDispatchIntervalSeconds);
     $('scheduledDispatchTimeSetting').value=state.scheduledDispatchTime;
@@ -350,6 +359,7 @@
     const videoSubmitEntry=$('videoSubmitEntrySetting').value;
     const videoModel=$('videoModelSetting').value;
     const zoomPercent=$('browserZoomSetting').valueAsNumber;
+    const theme=$('themeSetting').value;
     const limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0));
     const accountSwitchDetectionPattern=$('accountSwitchDetectionPatternSetting').value.trim();
     const accountSwitchMaxSwitches=Math.max(0,Math.trunc(Number($('accountSwitchMaxSetting').value)||0));
@@ -361,7 +371,7 @@
     try{new RegExp(accountSwitchDetectionPattern,'i')}catch{toast('豆包回复识别条件不是有效的正则表达式。',true);return;}
     try{
       const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,
-        limitResult,accountSwitchResult,entryResult,zoomResult,confirmationPresetResult,confirmationReplyResult]=await Promise.all([
+        limitResult,accountSwitchResult,entryResult,zoomResult,themeResult,confirmationPresetResult,confirmationReplyResult]=await Promise.all([
         api('/api/settings/task-acceptance',{method:'PUT',body:JSON.stringify({accepting_tasks:acceptingTasks})}),
         saveGlobalTimer(autoDispatch,dispatchInterval),
         api('/api/settings/scheduled-dispatch',{method:'PUT',body:JSON.stringify({
@@ -374,6 +384,9 @@
         api('/api/settings/video-submit-entry',{method:'PUT',body:JSON.stringify({submit_entry:videoSubmitEntry})}),
         zoomPercent===state.browserZoomAtOpen?null:api('/api/settings/browser-zoom',{
           method:'PUT',body:JSON.stringify({zoom_percent:zoomPercent})
+        }),
+        theme===state.theme?null:api('/api/settings/theme',{
+          method:'PUT',body:JSON.stringify({theme})
         }),
         api(`/api/v1/videos/confirmation-presets/${encodeURIComponent(confirmationPresetId)}`,{
           method:'PUT',body:JSON.stringify({name:confirmationPreset.name,text:confirmationText})
@@ -391,6 +404,7 @@
       state.videoSubmitEntry=entryResult.submit_entry;
       state.videoModel=modelResult.model;
       if(zoomResult)state.browserZoomPercent=zoomResult.zoom_percent;
+      if(themeResult)applyTheme(themeResult.theme);
       state.processingLimit=limitResult.processing_limit;
       state.accountSwitchDetectionPattern=accountSwitchResult.detection_pattern;
       state.accountSwitchMaxSwitches=Number(accountSwitchResult.max_switches);

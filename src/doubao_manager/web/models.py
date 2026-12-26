@@ -112,6 +112,10 @@ class BrowserZoomSetting(BaseModel):
     zoom_percent: int = Field(strict=True, ge=25, le=500)
 
 
+class ThemeSetting(BaseModel):
+    theme: Literal["dark", "light"]
+
+
 class ProcessingLimitSetting(BaseModel):
     processing_limit: int = Field(ge=0)
 
