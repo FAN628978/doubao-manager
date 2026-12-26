@@ -2911,8 +2911,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             async with lock, dispatch_and_refresh_timer():
                 if detail(jobid)["web"].get("operator_takeover"):
                     return
+                close_original_window = error_code == MODEL_SUBMISSION_UNSUPPORTED
+                if close_original_window:
+                    await close_previous_browser_before_restart(jobid, previous_account_id)
                 req = await reset_generation(
-                    jobid, rematch_account=True, keep_previous_page=True
+                    jobid,
+                    rematch_account=True,
+                    keep_previous_page=not close_original_window,
                 )
                 req.submit_mode = "auto"
                 with db() as c:
