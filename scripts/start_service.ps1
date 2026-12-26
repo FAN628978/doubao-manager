@@ -6,7 +6,9 @@ if ([Uri]::CheckHostName($bindAddress) -eq [UriHostNameType]::Unknown) { throw '
 if ($port -lt 1 -or $port -gt 65535) { throw 'Invalid DOUBAO_PORT' }
 $browseHost = switch ($bindAddress) { '0.0.0.0' {'127.0.0.1'} '::' {'::1'} default {$bindAddress} }
 $managerUrl = [UriBuilder]::new('http',$browseHost,$port).Uri.AbsoluteUri.TrimEnd('/')
+$healthUrl = "$managerUrl/api/health"
 $boundAddresses = [Net.Dns]::GetHostAddresses($bindAddress) | ForEach-Object { "LocalAddress = '$($_.IPAddressToString)'" }
+$boundAddressValues = [Net.Dns]::GetHostAddresses($bindAddress) | ForEach-Object { $_.IPAddressToString }
 $boundFilter = ($boundAddresses -join ' OR ')
 $python = Join-Path (Get-Location) '.venv\Scripts\python.exe'
 $listenerQuery = @{
@@ -15,13 +17,79 @@ $listenerQuery = @{
     Filter = "LocalPort = $port AND State = 2 AND ($boundFilter)"
 }
 
+function Get-ServiceHealth {
+    try {
+        return Invoke-RestMethod $healthUrl -TimeoutSec 2 -MaximumRedirection 0 -ErrorAction Stop
+    } catch {
+        return $null
+    }
+}
+
+function Test-ManagedServiceHealth($health) {
+    return $null -ne $health -and $health.ok -eq $true -and $health.service -eq 'doubao-account-desk'
+}
+
+function Get-ListeningOwners {
+    try {
+        return @(Get-CimInstance @listenerQuery -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+    } catch {
+        if ($_.Exception -isnot [Microsoft.Management.Infrastructure.CimException]) { throw }
+        Write-Warning 'Unable to read WMI port information. Falling back to netstat.'
+    }
+
+    $owners = @()
+    foreach ($line in @(netstat.exe -ano -p tcp 2>$null)) {
+        if ($line -match '^\s*TCP\s+(\S+):(\d+)\s+\S+\s+(\S+)\s+(\d+)\s*$') {
+            $localAddress = $matches[1].TrimStart('[').TrimEnd(']')
+            $localPort = [int]$matches[2]
+            $state = $matches[3]
+            $ownerId = [int]$matches[4]
+            $addressMatches = $localAddress -in $boundAddressValues -or
+                ($bindAddress -eq '0.0.0.0' -and $localAddress -eq '0.0.0.0') -or
+                ($bindAddress -eq '::' -and $localAddress -eq '::')
+            if ($localPort -eq $port -and $addressMatches -and $state -eq 'LISTENING') {
+                $owners += $ownerId
+            }
+        }
+    }
+    return @($owners | Sort-Object -Unique)
+}
+
+function Get-StartupLogTail($path) {
+    if (!(Test-Path -LiteralPath $path)) { return '' }
+    try { return ((Get-Content -LiteralPath $path -Tail 20 -ErrorAction Stop) -join [Environment]::NewLine) } catch { return '' }
+}
+
 function Stop-PreviousService($ownerId) {
     $service = Get-Process -Id $ownerId -ErrorAction SilentlyContinue
     if (!$service) { return }
-    $null = $service.Handle
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $ownerId"
+    try {
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $ownerId" -ErrorAction Stop
+    } catch {
+        if ($_.Exception -isnot [Microsoft.Management.Infrastructure.CimException]) { throw }
+        $health = Get-ServiceHealth
+        if (!(Test-ManagedServiceHealth $health)) {
+            throw "Unable to verify the owner of port $port because WMI access is unavailable."
+        }
+        Write-Host "Stopping previous Doubao Account Desk (PID $ownerId)..."
+        if (!$service.HasExited) { $service.Kill() }
+        if (!$service.WaitForExit(10000)) { throw "Previous service PID $ownerId did not exit." }
+        return
+    }
     if (!$process -or $service.HasExited) { return }
-    $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.ParentProcessId)"
+    try {
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.ParentProcessId)" -ErrorAction Stop
+    } catch {
+        if ($_.Exception -isnot [Microsoft.Management.Infrastructure.CimException]) { throw }
+        $health = Get-ServiceHealth
+        if (!(Test-ManagedServiceHealth $health)) {
+            throw "Unable to verify the owner of port $port because WMI access is unavailable."
+        }
+        Write-Host "Stopping previous Doubao Account Desk (PID $ownerId)..."
+        if (!$service.HasExited) { $service.Kill() }
+        if (!$service.WaitForExit(10000)) { throw "Previous service PID $ownerId did not exit." }
+        return
+    }
     $localUvicorn = $process.CommandLine -match '\s-m\s+uvicorn\s+app:app\s+--app-dir\s+src\s+--host\s+\S+\s+--port\s+\d+\s*$' -and
         $python -in ($process.ExecutablePath, $parent.ExecutablePath)
     if (!$localUvicorn) {
@@ -39,10 +107,15 @@ function Stop-PreviousService($ownerId) {
     # dedicated cmd /c start.bat ancestor, never an interactive terminal.
     $ancestor = $parent
     $child = $process
-    while ($ancestor -and $ancestor.CreationDate -le $child.CreationDate -and
-           $ancestor.Name -in @('python.exe', 'pythonw.exe', 'uv.exe')) {
-        $child = $ancestor
-        $ancestor = Get-CimInstance Win32_Process -Filter "ProcessId = $($child.ParentProcessId)"
+    try {
+        while ($ancestor -and $ancestor.CreationDate -le $child.CreationDate -and
+               $ancestor.Name -in @('python.exe', 'pythonw.exe', 'uv.exe')) {
+            $child = $ancestor
+            $ancestor = Get-CimInstance Win32_Process -Filter "ProcessId = $($child.ParentProcessId)" -ErrorAction Stop
+        }
+    } catch {
+        if ($_.Exception -isnot [Microsoft.Management.Infrastructure.CimException]) { throw }
+        $ancestor = $null
     }
     $oldWindow = $null
     if ($ancestor -and $ancestor.CreationDate -le $child.CreationDate -and $ancestor.Name -eq 'cmd.exe' -and
@@ -62,23 +135,30 @@ $gate = [Threading.Mutex]::new($false, "Local\DoubaoAccountDesk-Start-$port")
 try {
     try { $null = $gate.WaitOne() } catch [Threading.AbandonedMutexException] {}
     try {
-        $owners = @(Get-CimInstance @listenerQuery | Select-Object -ExpandProperty OwningProcess -Unique)
+        $owners = @(Get-ListeningOwners)
         if ($owners.Count -gt 1) { throw "Multiple services are listening on port $port. Startup stopped." }
         if ($owners.Count -eq 1) {
             Stop-PreviousService $owners[0]
         }
-        if (Get-CimInstance @listenerQuery) { throw "Port $port is still in use. Startup stopped." }
+        if (Get-ListeningOwners) { throw "Port $port is still in use. Startup stopped." }
 
         & .\setup.bat --startup
         if ($LASTEXITCODE -ne 0) { throw 'Environment setup failed.' }
-        $server = Start-Process -FilePath $python -ArgumentList "-m uvicorn app:app --app-dir src --host $bindAddress --port $port" -NoNewWindow -PassThru
+        $logRoot = Join-Path ([IO.Path]::GetTempPath()) 'doubao-account-desk'
+        New-Item -ItemType Directory -Force -Path $logRoot | Out-Null
+        $logStamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
+        $stdoutLog = Join-Path $logRoot "uvicorn-$port-$logStamp.out.log"
+        $stderrLog = Join-Path $logRoot "uvicorn-$port-$logStamp.error.log"
+        $server = Start-Process -FilePath $python -ArgumentList "-m uvicorn app:app --app-dir src --host $bindAddress --port $port" -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
-        while (!$server.HasExited) {
-            $bound = Get-CimInstance @listenerQuery
-            if ($bound) {
-                # Windows venv python.exe may launch a child interpreter.
-                $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $($bound[0].OwningProcess)"
-                if ($owner -and ($owner.ProcessId -eq $server.Id -or $owner.ParentProcessId -eq $server.Id)) { break }
+        while ($true) {
+            $health = Get-ServiceHealth
+            if (Test-ManagedServiceHealth $health) { break }
+            if ($server.HasExited) {
+                $details = Get-StartupLogTail $stderrLog
+                if (!$details) { $details = Get-StartupLogTail $stdoutLog }
+                if ($details) { throw "Service exited during startup (code $($server.ExitCode)).`n$details" }
+                throw "Service exited during startup (code $($server.ExitCode))."
             }
             if ([DateTime]::UtcNow -ge $deadline) {
                 & taskkill.exe /PID $server.Id /T /F | Out-Null
@@ -86,7 +166,6 @@ try {
             }
             Start-Sleep -Milliseconds 200
         }
-        if ($server.HasExited) { throw "Service exited during startup (code $($server.ExitCode))." }
         Write-Host "Doubao Account Desk: $managerUrl"
         Start-Process $managerUrl
     } finally {
