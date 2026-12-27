@@ -140,7 +140,7 @@ class HubControl:
 
     def status(self):
         cfg = self.config()
-        live = hub_agent.read_json(self.root/"agent-runtime.json")
+        live = hub_agent.read_runtime_json(self.root/"agent-runtime.json")
         state = live.get("state","disconnected")
         command = cfg.get("command")
         if live.get("command") != cfg.get("command_id") and command:

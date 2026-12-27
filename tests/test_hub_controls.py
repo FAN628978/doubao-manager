@@ -162,6 +162,27 @@ def test_keyless_probe_and_settings_preserve_instance(tmp_path, monkeypatch):
     assert ctl.status()["last_heartbeat"]==hb
 
 
+def test_corrupt_runtime_json_does_not_break_status(tmp_path):
+    ctl = HubControl(tmp_path)
+    hub_agent.write_json(ctl.path, {"hub_url": "http://hub"})
+    (tmp_path / "agent-runtime.json").write_text('{"state":"connected"', encoding="utf-8")
+
+    status = ctl.status()
+
+    assert status["state"] == "disconnected"
+    assert status["last_heartbeat"] is None
+
+
+def test_corrupt_runtime_json_is_replaced_when_agent_runs_once(tmp_path):
+    path = tmp_path / "agent.json"
+    hub_agent.write_json(path, {"hub_url": "http://hub", "auto_connect": False})
+    (tmp_path / "agent-runtime.json").write_text('{"state":"connected"', encoding="utf-8")
+
+    asyncio.run(hub_agent.controlled_run(path, once=True))
+
+    assert hub_agent.read_json(tmp_path / "agent-runtime.json")["state"] == "disconnected"
+
+
 def test_auto_accept_can_be_set_before_hub_setup_and_survives_modal_save(tmp_path, monkeypatch):
     monkeypatch.setenv("DOUBAO_HUB_AGENT_DIR", str(tmp_path))
     ctl = HubControl(tmp_path)

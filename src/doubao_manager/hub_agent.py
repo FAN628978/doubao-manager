@@ -109,6 +109,17 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def read_runtime_json(path):
+    try:
+        value = read_json(path)
+        if not isinstance(value, dict):
+            raise ValueError("运行状态文件不是 JSON 对象")
+        return value
+    except (OSError, UnicodeError, ValueError) as exc:
+        LOG.warning("运行状态文件无法读取，将按空状态处理：%s (%s)", path, type(exc).__name__)
+        return {}
+
+
 def write_json(path, value):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
@@ -424,7 +435,7 @@ async def controlled_run(path, once=False, observe_only=False):
         write_json(path, config)
     active = bool(config.get("auto_connect", True))
     removed = False
-    last_heartbeat = read_json(status_path).get("last_heartbeat", 0)
+    last_heartbeat = read_runtime_json(status_path).get("last_heartbeat", 0)
     agent = None
     identity = None
     cmd = None
