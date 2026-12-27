@@ -52,7 +52,21 @@ def chrome_platform(system: str | None = None, machine: str | None = None) -> st
 
 
 def _executable_name() -> str:
-    return "chrome.exe" if platform.system().lower() == "windows" else "chrome"
+    system_name = platform.system().lower()
+    if system_name == "windows":
+        return "chrome.exe"
+    if system_name == "darwin":
+        return "Google Chrome for Testing"
+    return "chrome"
+
+
+def _ensure_executable(path: Path) -> None:
+    if platform.system().lower() == "windows":
+        return
+    try:
+        path.chmod(path.stat().st_mode | 0o111)
+    except OSError as exc:
+        raise ChromeInstallError(f"Chrome 程序无法设置执行权限：{exc}") from exc
 
 
 def _read_manifest(project_root: Path) -> dict:
@@ -332,6 +346,7 @@ def install_project_chrome(
                 executable = next(extracted.glob(f"**/{_executable_name()}"), None)
                 if executable is None or not executable.is_file():
                     raise ChromeInstallError("项目 Chrome 压缩包中缺少浏览器程序")
+                _ensure_executable(executable)
                 detected_version = version_probe(executable)
                 if detected_version != version:
                     raise ChromeInstallError(
