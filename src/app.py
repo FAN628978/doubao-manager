@@ -899,6 +899,29 @@ async def update_account_warmup_settings(payload: AccountWarmupSettings):
     return {"prompts": selected, "text": "\n".join(selected), "customized": bool(prompts)}
 
 
+async def _wait_for_warmup_reply(page, baseline_count: int) -> None:
+    try:
+        timeout_seconds = max(5.0, float(os.getenv("DOUBAO_WARMUP_REPLY_TIMEOUT", "90")))
+    except (TypeError, ValueError):
+        timeout_seconds = 90.0
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    reply_seen_at = None
+    while loop.time() < deadline:
+        count = await page.locator('[data-testid="receive_message"]').count()
+        if count > baseline_count:
+            if reply_seen_at is None:
+                reply_seen_at = loop.time()
+            stop = page.locator(
+                '[data-testid="chat_input_stop_button"]:visible, '
+                'button[aria-label*="停止"]:visible'
+            )
+            if not await stop.count() and loop.time() - reply_seen_at >= 2:
+                return
+        await page.wait_for_timeout(500)
+    raise HTTPException(409, "养号消息已发送，但等待豆包回复超时。")
+
+
 @app.post("/api/accounts/{account_id}/warm-up")
 async def warm_up_account(account_id: str):
     """Send one harmless conversation in an account session for account warm-up."""
@@ -909,29 +932,25 @@ async def warm_up_account(account_id: str):
         raise HTTPException(409, "该账号正在养号，请稍后再试。")
 
     accounts_being_warmed.add(account_id)
-    previous_context = open_contexts.get(account_id)
     context = None
-    created_context = False
     page = None
     prompt = random.choice(_warmup_prompts())
     try:
         context = await open_account_browser(account_id, focus_existing=False)
-        created_context = context is not previous_context
         page = await context.new_page()
         await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
         await page.wait_for_timeout(1000)
         login = page.locator('[data-testid="to_login_button"]:visible')
         if await login.count():
             raise HTTPException(409, "请先在该账号的豆包窗口登录，再执行养号。")
+        baseline_count = await page.locator('[data-testid="receive_message"]').count()
         await send_composer_text(page, prompt)
-        # Keep the tab alive briefly so the request is accepted and the assistant
-        # has a chance to start replying before the temporary tab is closed.
-        await page.wait_for_timeout(1500)
+        await _wait_for_warmup_reply(page, baseline_count)
         return {
             "ok": True,
             "account_id": account_id,
             "prompt": prompt,
-            "message": "已发送一条养号对话。",
+            "message": "已发送养号对话并收到回复；对话已保留。",
         }
     except HTTPException:
         raise
@@ -939,12 +958,6 @@ async def warm_up_account(account_id: str):
         logger.warning("账号 %s 养号失败", account_id, exc_info=True)
         raise HTTPException(409, f"养号失败：{str(exc)[:240]}") from exc
     finally:
-        if page is not None:
-            with suppress(Exception):
-                await page.close()
-        if created_context and context is not None:
-            with suppress(Exception):
-                await close_account_browser_context(account_id)
         accounts_being_warmed.discard(account_id)
 
 

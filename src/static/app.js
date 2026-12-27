@@ -482,7 +482,7 @@
     const accounts=state.accounts.filter(a=>state.selectedAccountIds.has(a.id));
     if(!accounts.length)return;
     if(action==='delete'&&!confirm(`删除选中的 ${accounts.length} 个账号档案？\n\n登录资料和下载目录将移到回收站，任务记录保留。已打开窗口的账号需要先关闭窗口。`))return;
-    if(action==='warm-up'&&!confirm(`依次在选中的 ${accounts.length} 个账号发送一条随机普通对话进行养号？\n\n账号会按顺序执行，正在执行网页视频任务的账号会跳过并报告失败。`))return;
+    if(action==='warm-up'&&!confirm(`依次在选中的 ${accounts.length} 个账号发送一条随机普通对话进行养号？\n\n账号会按顺序执行，等待回复后保留对话；正在执行网页视频任务的账号会跳过并报告失败。`))return;
     clearPendingButtonInteraction();
     const batch={label,done:0,total:accounts.length};
     state.accountBatch=batch;

@@ -273,7 +273,7 @@ Host lzg
 | GET | `/api/accounts/suggested-name` | 返回下一个默认账号名 |
 | PATCH | `/api/accounts/{id}` | 设置账号名称、跟随豆包用户名 |
 | POST | `/api/accounts/{id}/read-login-methods` | 从豆包账号管理读取并保存绑定方式与页面显示的内容 |
-| POST | `/api/accounts/{id}/warm-up` | 在该账号会话中发送一条随机普通对话，用于养号 |
+| POST | `/api/accounts/{id}/warm-up` | 在该账号会话中发送一条随机普通对话，等待回复并保留对话 |
 | POST | `/api/accounts/{id}/open` | 打开对应账号的独立 Chrome |
 | POST | `/api/accounts/{id}/pause` | 暂停账号用于新任务（不打断已运行任务） |
 | POST | `/api/accounts/{id}/resume` | 恢复账号用于新任务 |
