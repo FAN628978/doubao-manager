@@ -91,6 +91,46 @@ def test_warm_up_account_sends_one_prompt_and_closes_context_after_reply(tmp_pat
     assert "acc_warm" not in application.open_contexts
 
 
+def test_send_warmup_prompt_waits_before_clicking_send():
+    events = []
+
+    class Locator:
+        async def count(self):
+            return 1
+
+        def nth(self, _index):
+            return self
+
+        async def is_visible(self):
+            return True
+
+        async def is_editable(self):
+            return True
+
+        async def get_attribute(self, _name):
+            return None
+
+        async def fill(self, _prompt, **_kwargs):
+            events.append("fill")
+
+        async def is_enabled(self):
+            return True
+
+        async def click(self, **_kwargs):
+            events.append("click")
+
+    class Page:
+        def locator(self, _selector):
+            return Locator()
+
+        async def wait_for_timeout(self, milliseconds):
+            events.append(milliseconds)
+
+    asyncio.run(application._send_warmup_prompt(Page(), "test prompt"))
+
+    assert events == ["fill", 5000, "click"]
+
+
 def test_warm_up_marks_account_logged_out(tmp_path, monkeypatch):
     monkeypatch.setattr(application, "BASE_DIR", tmp_path)
     monkeypatch.setattr(application, "DATA_DIR", tmp_path / "data")

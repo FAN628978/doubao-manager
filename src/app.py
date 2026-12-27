@@ -1001,6 +1001,8 @@ async def _send_warmup_prompt(page, prompt: str) -> None:
                         await editor.fill(prompt, timeout=3000)
                     except (PlaywrightTimeoutError, BrowserError):
                         continue
+                    # Give the warm-up prompt a short visible pause before sending it.
+                    await page.wait_for_timeout(5000)
                     for submit_selector in SUBMIT_SELECTORS:
                         submit_loc = page.locator(submit_selector)
                         for submit_index in range(min(await submit_loc.count(), 8)):
