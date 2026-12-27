@@ -358,6 +358,54 @@ def test_daily_quota_notice_uses_the_current_reply_or_visible_notice():
     asyncio.run(run())
 
 
+def test_quota_detection_patterns_can_be_overridden():
+    async def run():
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await browser.new_page()
+                await page.set_content(
+                    '<div data-testid="receive_message">CUSTOM_DAILY_LIMIT</div>'
+                )
+                daily = await automation.read_state(
+                    page,
+                    daily_quota_detection_pattern=r"CUSTOM_DAILY_LIMIT",
+                )
+                assert daily["dailyQuotaExhausted"] is True
+
+                await page.set_content(
+                    '<div data-testid="receive_message">CUSTOM_ROLLING_LIMIT</div>'
+                )
+                rolling = await automation.read_state(
+                    page,
+                    rolling_quota_detection_pattern=r"CUSTOM_ROLLING_LIMIT",
+                )
+                assert rolling["rollingQuotaExhausted"] is True
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
+def test_account_switch_detection_allows_multiline_reply():
+    async def run():
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                page = await browser.new_page()
+                await page.set_content(
+                    '<div data-testid="receive_message">'
+                    'Seedance 2.0 Fast<br>无法<br>直接提交视频生成'
+                    '</div>'
+                )
+                state = await automation.read_state(page)
+                assert state["unsupportedModelSubmission"] is True
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
 def test_confirm_gate_answered_once_then_archived(monkeypatch, tmp_path):
     seen = prepare(monkeypatch, 'needconfirm')
     original_delay = automation.automatic_step_delay

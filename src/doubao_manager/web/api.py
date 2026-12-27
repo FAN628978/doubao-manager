@@ -32,6 +32,8 @@ from .config import (
     CHAT_PAGE_URL,
     DAILY_QUOTA_EXHAUSTED,
     DAILY_VIDEO_SECONDS,
+    DEFAULT_DAILY_QUOTA_DETECTION_PATTERN,
+    DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN,
     ROLLING_QUOTA_EXHAUSTED,
     MANUAL_FAILED,
     MANUAL_WAIT,
@@ -787,21 +789,37 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         with db() as c:
             rows = c.execute(
                 "SELECT key,value FROM local_settings WHERE key IN "
-                "('account_switch_detection_pattern','account_switch_max_switches')"
+                "('account_switch_detection_pattern','account_switch_max_switches',"
+                "'daily_quota_detection_pattern','rolling_quota_detection_pattern')"
             ).fetchall()
         values = {row["key"]: row["value"] for row in rows}
         try:
             max_switches = max(0, int(values.get("account_switch_max_switches", "1")))
         except (TypeError, ValueError):
             max_switches = 1
-        pattern = str(values.get("account_switch_detection_pattern") or "").strip()
-        if not pattern:
-            pattern = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
-        try:
-            re.compile(pattern)
-        except re.error:
-            pattern = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
-        return {"detection_pattern": pattern, "max_switches": max_switches}
+        def valid_pattern(value, default):
+            pattern = str(value or "").strip() or default
+            try:
+                re.compile(pattern)
+            except re.error:
+                return default
+            return pattern
+
+        return {
+            "detection_pattern": valid_pattern(
+                values.get("account_switch_detection_pattern"),
+                DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN,
+            ),
+            "max_switches": max_switches,
+            "daily_quota_detection_pattern": valid_pattern(
+                values.get("daily_quota_detection_pattern"),
+                DEFAULT_DAILY_QUOTA_DETECTION_PATTERN,
+            ),
+            "rolling_quota_detection_pattern": valid_pattern(
+                values.get("rolling_quota_detection_pattern"),
+                DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN,
+            ),
+        }
 
     @app.get("/api/settings/video-submit-mode", tags=["Local Settings"])
     async def get_video_submit_mode():
@@ -1055,6 +1073,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 [
                     ("account_switch_detection_pattern", payload.detection_pattern),
                     ("account_switch_max_switches", str(payload.max_switches)),
+                    ("daily_quota_detection_pattern", payload.daily_quota_detection_pattern),
+                    ("rolling_quota_detection_pattern", payload.rolling_quota_detection_pattern),
                 ],
             )
         return account_switch_settings()
@@ -1657,6 +1677,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 try:
                     switch_settings = account_switch_settings()
                     req._account_switch_detection_pattern = switch_settings["detection_pattern"]
+                    req._daily_quota_detection_pattern = switch_settings["daily_quota_detection_pattern"]
+                    req._rolling_quota_detection_pattern = switch_settings["rolling_quota_detection_pattern"]
                     result = await perform(
                         ctx, req, assets, target, status, page_url, binding,
                         on_manual_ready=manual_ready,
@@ -4062,7 +4084,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
 
     async def recall_bound_result(jobid: str, account_id: str, token: str, preserve_downloaded: bool,
                                   operator_action: bool, recovery_error: ReviewNeeded | None = None,
-                                  detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN):
+                                  detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN,
+                                  daily_quota_detection_pattern: str = DEFAULT_DAILY_QUOTA_DETECTION_PATTERN,
+                                  rolling_quota_detection_pattern: str = DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN):
         if recovery_error:
             now = ts()
             with db() as c:
@@ -4133,10 +4157,9 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                             "WHERE job_id=?",
                             (ts(), jobid),
                         )
-                    state = (
-                        await read_state(page, detection_pattern)
-                        if detection_pattern != DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
-                        else await read_state(page)
+                    state = await read_state_for_detection(
+                        page, detection_pattern, daily_quota_detection_pattern,
+                        rolling_quota_detection_pattern,
                     )
                     text = state.get("text") or ""
                     if re.search(r"登录后才能|请先登录|扫码登录", text):
@@ -4147,13 +4170,15 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         not preserve_downloaded
                         and int(state.get("videoCards") or 0) <= int(raw_index or 0)
                     ):
-                        check_daily_video_quota(state)
+                        check_daily_video_quota(
+                            state, daily_quota_detection_pattern,
+                            rolling_quota_detection_pattern,
+                        )
                         check_unsupported_model_submission(state)
                     if await dismiss_blocking_dialogs(page):
-                        state = (
-                            await read_state(page, detection_pattern)
-                            if detection_pattern != DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
-                            else await read_state(page)
+                        state = await read_state_for_detection(
+                            page, detection_pattern, daily_quota_detection_pattern,
+                            rolling_quota_detection_pattern,
                         )
                     if expected_session and session_binding(state.get("url"))[1] != expected_session:
                         raise ReviewNeeded("RESULT_BINDING_MISSING", "当前网页与原任务会话不一致，请人工核对")
@@ -4217,11 +4242,16 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         unsupported_model_submission = False
         rolling_quota_pause_until = ""
         try:
-            detection_pattern = account_switch_settings()["detection_pattern"]
+            switch_settings = account_switch_settings()
+            detection_pattern = switch_settings["detection_pattern"]
+            daily_quota_detection_pattern = switch_settings["daily_quota_detection_pattern"]
+            rolling_quota_detection_pattern = switch_settings["rolling_quota_detection_pattern"]
             try:
                 page = await recall_bound_result(
                     jobid, account_id, token, preserve_downloaded, operator_action,
                     detection_pattern=detection_pattern,
+                    daily_quota_detection_pattern=daily_quota_detection_pattern,
+                    rolling_quota_detection_pattern=rolling_quota_detection_pattern,
                 )
             except ReviewNeeded as error:
                 if preserve_downloaded or not can_resume_download(jobid, error):
@@ -4230,6 +4260,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 page = await recall_bound_result(
                     jobid, account_id, token, False, operator_action, error,
                     detection_pattern=detection_pattern,
+                    daily_quota_detection_pattern=daily_quota_detection_pattern,
+                    rolling_quota_detection_pattern=rolling_quota_detection_pattern,
                 )
             download_succeeded = True
         except ReviewNeeded as e:

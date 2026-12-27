@@ -182,12 +182,22 @@
     </section>
 
     <section class="settings-section">
-      <div class="settings-section-head"><div><span class="settings-index">04</span><strong>换号识别</strong></div><p>只对匹配豆包回复的任务自动换号，其他异常转人工处理</p></div>
+      <div class="settings-section-head"><div><span class="settings-index">04</span><strong>换号与额度识别</strong></div><p>按匹配条件自动换号或暂停账号，其他异常转人工处理</p></div>
       <div class="task-setting-grid">
         <div class="setting-card setting-card-full">
           <div class="setting-card-title"><label for="accountSwitchDetectionPatternSetting">豆包回复识别条件</label></div>
           <textarea id="accountSwitchDetectionPatternSetting" rows="3" maxlength="2000" placeholder="输入正则表达式"></textarea>
           <small>匹配豆包最后一条助手回复时触发换号，按不区分大小写的正则表达式匹配。</small>
+        </div>
+        <div class="setting-card setting-card-full">
+          <div class="setting-card-title"><label for="dailyQuotaDetectionPatternSetting">今日视频免费额度识别条件</label></div>
+          <textarea id="dailyQuotaDetectionPatternSetting" rows="2" maxlength="2000" placeholder="输入正则表达式"></textarea>
+          <small>匹配今日免费额度用完的提示时自动换号并重新执行。</small>
+        </div>
+        <div class="setting-card setting-card-full">
+          <div class="setting-card-title"><label for="rollingQuotaDetectionPatternSetting">近 7 天视频免费额度识别条件</label></div>
+          <textarea id="rollingQuotaDetectionPatternSetting" rows="2" maxlength="2000" placeholder="输入正则表达式"></textarea>
+          <small>匹配近 7 天免费额度用完的提示时暂停当前账号，按恢复时间继续处理。</small>
         </div>
         <div class="setting-card">
           <div class="setting-card-title"><label for="accountSwitchMaxSetting">自动换号次数上限</label></div>

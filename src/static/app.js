@@ -15,6 +15,8 @@
   state.theme='dark';
   state.accountSwitchDetectionPattern='';
   state.accountSwitchMaxSwitches=1;
+  state.dailyQuotaDetectionPattern='';
+  state.rollingQuotaDetectionPattern='';
   state.selectedAccountIds=new Set();
   state.accountBatch=null;
   const viewNames = {overview:'工作概览',accounts:'账号管理',jobs:'分镜任务',integration:'API 接入'};
@@ -205,6 +207,8 @@
     state.accountSwitchDetectionPattern=accountSwitchSettings.detection_pattern||'';
     state.accountSwitchMaxSwitches=Number(accountSwitchSettings.max_switches);
     if(!Number.isFinite(state.accountSwitchMaxSwitches))state.accountSwitchMaxSwitches=1;
+    state.dailyQuotaDetectionPattern=accountSwitchSettings.daily_quota_detection_pattern||'';
+    state.rollingQuotaDetectionPattern=accountSwitchSettings.rolling_quota_detection_pattern||'';
     state.confirmationPresetId=confirmationReplySettings.preset_id||'preset_default';
     const existing=new Set(jobs.map(j=>j.id));
     state.selectedJobIds=new Set([...state.selectedJobIds].filter(id=>existing.has(id)));
@@ -283,6 +287,8 @@
     renderScheduledDispatchSetting();
     $('accountSwitchDetectionPatternSetting').value=state.accountSwitchDetectionPattern;
     $('accountSwitchMaxSetting').value=String(state.accountSwitchMaxSwitches);
+    $('dailyQuotaDetectionPatternSetting').value=state.dailyQuotaDetectionPattern;
+    $('rollingQuotaDetectionPatternSetting').value=state.rollingQuotaDetectionPattern;
     try{
       await loadConfirmationPresets();
       renderAutoConfirmationReplySetting();
@@ -363,12 +369,17 @@
     const limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0));
     const accountSwitchDetectionPattern=$('accountSwitchDetectionPatternSetting').value.trim();
     const accountSwitchMaxSwitches=Math.max(0,Math.trunc(Number($('accountSwitchMaxSetting').value)||0));
+    const dailyQuotaDetectionPattern=$('dailyQuotaDetectionPatternSetting').value.trim();
+    const rollingQuotaDetectionPattern=$('rollingQuotaDetectionPatternSetting').value.trim();
     const confirmationPresetId=$('autoConfirmationPresetSetting').value;
     const confirmationPreset=state.confirmationPresets.find(p=>p.id===confirmationPresetId);
     const confirmationText=$('autoConfirmationTextSetting').value.trim();
     if(!confirmationPreset||!confirmationText){toast('\u8bf7\u586b\u5199\u81ea\u52a8\u56de\u590d\u8bed\u5e76\u9009\u62e9\u9884\u8bbe\u3002',true);return;}
     if(!accountSwitchDetectionPattern){toast('请填写豆包回复识别条件。',true);return;}
+    if(!dailyQuotaDetectionPattern||!rollingQuotaDetectionPattern){toast('请填写额度识别条件。',true);return;}
     try{new RegExp(accountSwitchDetectionPattern,'i')}catch{toast('豆包回复识别条件不是有效的正则表达式。',true);return;}
+    try{new RegExp(dailyQuotaDetectionPattern,'i')}catch{toast('今日视频免费额度识别条件不是有效的正则表达式。',true);return;}
+    try{new RegExp(rollingQuotaDetectionPattern,'i')}catch{toast('近 7 天视频免费额度识别条件不是有效的正则表达式。',true);return;}
     try{
       const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,
         limitResult,accountSwitchResult,entryResult,zoomResult,themeResult,confirmationPresetResult,confirmationReplyResult]=await Promise.all([
@@ -380,7 +391,7 @@
         api('/api/settings/video-submit-mode',{method:'PUT',body:JSON.stringify({submit_mode:mode})}),
         api('/api/settings/video-models',{method:'PUT',body:JSON.stringify({model:videoModel})}),
         api('/api/settings/processing-limit',{method:'PUT',body:JSON.stringify({processing_limit:limit})}),
-        api('/api/settings/account-switch',{method:'PUT',body:JSON.stringify({detection_pattern:accountSwitchDetectionPattern,max_switches:accountSwitchMaxSwitches})}),
+        api('/api/settings/account-switch',{method:'PUT',body:JSON.stringify({detection_pattern:accountSwitchDetectionPattern,max_switches:accountSwitchMaxSwitches,daily_quota_detection_pattern:dailyQuotaDetectionPattern,rolling_quota_detection_pattern:rollingQuotaDetectionPattern})}),
         api('/api/settings/video-submit-entry',{method:'PUT',body:JSON.stringify({submit_entry:videoSubmitEntry})}),
         zoomPercent===state.browserZoomAtOpen?null:api('/api/settings/browser-zoom',{
           method:'PUT',body:JSON.stringify({zoom_percent:zoomPercent})
@@ -408,6 +419,8 @@
       state.processingLimit=limitResult.processing_limit;
       state.accountSwitchDetectionPattern=accountSwitchResult.detection_pattern;
       state.accountSwitchMaxSwitches=Number(accountSwitchResult.max_switches);
+      state.dailyQuotaDetectionPattern=accountSwitchResult.daily_quota_detection_pattern;
+      state.rollingQuotaDetectionPattern=accountSwitchResult.rolling_quota_detection_pattern;
       state.confirmationPresetId=confirmationReplyResult.preset_id;
       const updatedPreset=state.confirmationPresets.find(p=>p.id===confirmationPresetId);
       if(updatedPreset)updatedPreset.text=confirmationPresetResult.text;
