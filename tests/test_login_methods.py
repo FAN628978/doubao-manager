@@ -153,6 +153,7 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                 result = await application.read_account_login_methods(account["id"])
                 assert result["login_bindings"] == expected
                 assert result["doubao_id"] == "user_Example01"
+                assert result["login_status"] == "logged_in"
                 assert result["doubao_id_read"] is True
                 assert result["output_settings_applied"] is True
                 assert setting_clicks == ["media", "material"]
@@ -162,6 +163,7 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                     with pytest.raises(HTTPException) as caught:
                         await application.read_account_login_methods(account["id"])
                     assert caught.value.status_code == 409
+                    assert application.account_row(application.get_account(account["id"]))["login_status"] == "logged_out"
                     assert json.loads(application.get_account(account["id"])["login_methods"]) == expected
                     assert application.get_account(account["id"])["doubao_id"] == "user_Example01"
                     assert application.open_contexts[account["id"]].pages == [original]

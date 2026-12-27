@@ -1093,6 +1093,7 @@ async def read_and_save_account_details(account_id: str):
             with suppress(BrowserError):
                 await page.close()
     except LoginRequired as exc:
+        set_account_login_status(account_id, "logged_out")
         raise HTTPException(409, "请先在该账号的豆包窗口登录，再点击读取。") from exc
     except BrowserError as exc:
         raise HTTPException(409, "未能确认豆包账号管理页显示的绑定信息。请确认该账号已登录后重试。") from exc
@@ -1105,6 +1106,7 @@ async def read_and_save_account_details(account_id: str):
         )
         if not changed.rowcount:
             raise HTTPException(409, "读取期间账号档案已更改，请刷新后重试。")
+    set_account_login_status(account_id, "logged_in")
     if doubao_id is not None and output_settings_applied:
         await close_account_browser_context(account_id, read_context=context)
     return {**account_row(get_account(account_id)), "doubao_id_read": doubao_id is not None,
