@@ -66,7 +66,7 @@
             <option value="read-login-methods">批量读取</option><option value="warm-up">批量养号</option><option value="open">批量打开豆包</option><option value="close">批量关闭窗口</option>
             <option value="pause">批量暂停</option><option value="resume">批量恢复</option><option value="delete">批量删除</option>
           </select>
-          <button type="button" class="btn small primary" id="accountBatchRun" onclick="runAccountBatch()" disabled>执行</button>
+          <button type="button" class="btn small primary" id="accountBatchRun" onclick="runAccountBatch()" disabled>执行</button><button type="button" class="btn small" id="accountBatchPause" onclick="toggleAccountBatchPause()" hidden>暂停</button>
           <span id="accountBatchResult" role="status"></span>
         </div><div class="table-wrap account-scroll" tabindex="0" role="region" aria-label="账号档案列表"><table><thead><tr><th class="select-col"><input type="checkbox" id="accountSelectAll" aria-label="全选当前筛选的账号" title="全选当前筛选的账号" onchange="selectAllAccounts(this.checked)"></th><th>序号</th><th>账号档案</th><th>登录方式</th><th>浏览器窗口</th><th>剩余额度</th><th>最近打开</th><th>操作</th></tr></thead><tbody id="accountsTable"></tbody></table></div></div>
       </section>

@@ -472,9 +472,18 @@
     head.checked=total>0&&count===total;
     head.indeterminate=count>0&&count<total;
     head.disabled=!total||Boolean(batch);
-    $('accountSelectedCount').textContent=batch?`${batch.label} ${batch.done}/${batch.total}`:`已选 ${count} 个账号`;
+    $('accountSelectedCount').textContent=batch?`${batch.label} ${batch.done}/${batch.total}${batch.paused?' · 已暂停':''}`:`已选 ${count} 个账号`;
     $('accountBatchAction').disabled=Boolean(batch);
     $('accountBatchRun').disabled=!count||Boolean(batch)||readingMethods.size>0;
+    const pause=$('accountBatchPause');
+    pause.hidden=!batch;
+    pause.textContent=batch?.paused?'继续':'暂停';
+    pause.disabled=!batch;
+  }
+  function toggleAccountBatchPause(){
+    if(!state.accountBatch)return;
+    state.accountBatch.paused=!state.accountBatch.paused;
+    syncAccountSelection();
   }
   async function runAccountBatch(){
     if(state.accountBatch||readingMethods.size)return;
@@ -484,13 +493,14 @@
     if(action==='delete'&&!confirm(`删除选中的 ${accounts.length} 个账号档案？\n\n登录资料和下载目录将移到回收站，任务记录保留。已打开窗口的账号需要先关闭窗口。`))return;
     if(action==='warm-up'&&!confirm(`依次在选中的 ${accounts.length} 个账号发送一条随机普通对话进行养号？\n\n账号会按顺序执行，至少等待 30 秒收到回复后关闭浏览器窗口并保留对话；正在执行网页视频任务的账号会跳过并报告失败。`))return;
     clearPendingButtonInteraction();
-    const batch={label,done:0,total:accounts.length};
+    const batch={label,done:0,total:accounts.length,paused:false};
     state.accountBatch=batch;
     $('accountBatchResult').textContent='';
     renderAccounts();
     const failures=[];
     try{
       for(const account of accounts){
+        while(batch.paused&&state.accountBatch===batch)await new Promise(resolve=>setTimeout(resolve,250));
         const url=`/api/accounts/${encodeURIComponent(account.id)}`;
         try{
           if(action==='delete')await api(url,{method:'DELETE'});
