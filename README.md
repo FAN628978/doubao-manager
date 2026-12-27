@@ -68,13 +68,13 @@
 
 ## 安装与启动（macOS）
 
-从源码运行时，请先在 Mac 上安装 `uv`，然后在项目目录执行一次：
+从源码运行时，请确保 Mac 可以联网，然后在项目目录执行一次：
 
 ```bash
 chmod +x start_macos.command scripts/start_macos.sh
 ```
 
-之后可以双击 `start_macos.command` 启动管理台。脚本会在首次运行时使用 `uv` 创建 `.venv` 并安装 `requirements.txt` 中的依赖，随后启动服务并自动打开 `http://127.0.0.1:8765`。运行期间请保持终端窗口打开，按 `Control+C` 停止服务。也可以直接执行 `./scripts/start_macos.sh`。
+之后可以双击 `start_macos.command` 启动管理台。脚本会在缺少 `uv` 时安装项目本地副本，在首次运行时使用 `uv` 创建 `.venv`、安装 `requirements.txt` 中的依赖，并安装缺少的项目专用 Chrome。系统没有 `curl` 时，请先手动安装 `uv`。随后启动服务并自动打开 `http://127.0.0.1:8765`。运行期间请保持终端窗口打开，按 `Control+C` 停止服务。也可以直接执行 `./scripts/start_macos.sh`。
 
 监听地址可通过 `DOUBAO_HOST` 和 `DOUBAO_PORT` 覆盖，例如：
 
