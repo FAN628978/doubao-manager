@@ -66,6 +66,22 @@
 5. 进入“分镜任务” → “多模式网页生成”，配置模式、比例、时长，按需上传图片并创建任务。
 6. 状态可能为 `opening → configuring → uploading → submitting → generating → confirming（豆包要求确认时）→ downloading → downloaded`。默认“手动”设置下新建任务会先停在 `queued`：点“▶ 进入调度”后全程自动执行；想亲自发送就点“准备页面（人工发送）”，进入 `awaiting_manual_send` 后由你在豆包网页点击发送，出片后点“关联下载”归档。若页面无法确认，会进入 `needs_review`；点击“日志”可查看原因。人工确认了对应视频时可以使用“复查归档”，其结果会标记为 `human_verified_upload`，**不算自动出片验证**。
 
+## 安装与启动（macOS）
+
+从源码运行时，请先在 Mac 上安装 `uv`，然后在项目目录执行一次：
+
+```bash
+chmod +x start_macos.command scripts/start_macos.sh
+```
+
+之后可以双击 `start_macos.command` 启动管理台。脚本会在首次运行时使用 `uv` 创建 `.venv` 并安装 `requirements.txt` 中的依赖，随后启动服务并自动打开 `http://127.0.0.1:8765`。运行期间请保持终端窗口打开，按 `Control+C` 停止服务。也可以直接执行 `./scripts/start_macos.sh`。
+
+监听地址可通过 `DOUBAO_HOST` 和 `DOUBAO_PORT` 覆盖，例如：
+
+```bash
+DOUBAO_HOST=0.0.0.0 DOUBAO_PORT=8765 ./scripts/start_macos.sh
+```
+
 > 仅使用自己有权操作的账号及允许的网页功能。脚本不会提取/共享 Cookie，不会绕过验证码、登录挑战、访问限制或生成额度限制，也不会自动切换账号。
 
 ### 项目 Chrome 任务面板
