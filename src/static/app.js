@@ -479,10 +479,21 @@
     pause.hidden=!batch;
     pause.textContent=batch?.paused?'继续':'暂停';
     pause.disabled=!batch;
+    const cancel=$('accountBatchCancel');
+    cancel.hidden=!batch;
+    cancel.disabled=!batch;
   }
   function toggleAccountBatchPause(){
     if(!state.accountBatch)return;
     state.accountBatch.paused=!state.accountBatch.paused;
+    syncAccountSelection();
+  }
+  function cancelAccountBatch(){
+    const batch=state.accountBatch;
+    if(!batch||batch.cancelled)return;
+    if(!confirm('取消当前批量执行？当前账号请求完成后将停止后续账号。'))return;
+    batch.cancelled=true;
+    batch.paused=false;
     syncAccountSelection();
   }
   async function runAccountBatch(){
@@ -493,14 +504,15 @@
     if(action==='delete'&&!confirm(`删除选中的 ${accounts.length} 个账号档案？\n\n登录资料和下载目录将移到回收站，任务记录保留。已打开窗口的账号需要先关闭窗口。`))return;
     if(action==='warm-up'&&!confirm(`依次在选中的 ${accounts.length} 个账号发送一条随机普通对话进行养号？\n\n账号会按顺序执行，至少等待 30 秒收到回复后关闭浏览器窗口并保留对话；正在执行网页视频任务的账号会跳过并报告失败。`))return;
     clearPendingButtonInteraction();
-    const batch={label,done:0,total:accounts.length,paused:false};
+    const batch={label,done:0,total:accounts.length,paused:false,cancelled:false};
     state.accountBatch=batch;
     $('accountBatchResult').textContent='';
     renderAccounts();
     const failures=[];
     try{
       for(const account of accounts){
-        while(batch.paused&&state.accountBatch===batch)await new Promise(resolve=>setTimeout(resolve,250));
+        while(batch.paused&&!batch.cancelled&&state.accountBatch===batch)await new Promise(resolve=>setTimeout(resolve,250));
+        if(batch.cancelled)break;
         const url=`/api/accounts/${encodeURIComponent(account.id)}`;
         try{
           if(action==='delete')await api(url,{method:'DELETE'});
@@ -524,7 +536,10 @@
       select.selectedIndex=0;
       renderAccounts();
     }
-    const summary=`${label}完成 · 成功 ${accounts.length-failures.length} 个，失败 ${failures.length} 个`;
+    const success=batch.done-failures.length;
+    const summary=batch.cancelled
+      ? `${label}已取消 · 已处理 ${batch.done}/${batch.total} 个，成功 ${success} 个，失败 ${failures.length} 个`
+      : `${label}完成 · 成功 ${success} 个，失败 ${failures.length} 个`;
     $('accountBatchResult').textContent=failures.length?`${summary}。${failures.join('、')}`:summary;
   }
   function loginMethodsText(methods){
