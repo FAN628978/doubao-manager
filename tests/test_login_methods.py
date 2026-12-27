@@ -10,6 +10,63 @@ import app as application
 from test_v3 import launch_chromium
 
 
+def test_check_account_login_updates_status_without_reading_bindings(tmp_path, monkeypatch):
+    monkeypatch.setattr(application, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(application, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(application, "DB_PATH", tmp_path / "accounts.sqlite3")
+    monkeypatch.setattr(application, "open_contexts", {})
+    application.init_db()
+    with application.db() as conn:
+        conn.execute(
+            "INSERT INTO accounts(id,name,profile_dir,created_at) VALUES(?,?,?,?)",
+            ("acc_check", "状态检查", "data/profiles/acc_check", application.now_iso()),
+        )
+
+    class Page:
+        async def goto(self, *_args, **_kwargs):
+            return None
+
+        async def close(self):
+            return None
+
+    class Context:
+        def __init__(self):
+            self.page = Page()
+            self.closed = False
+
+        async def new_page(self):
+            return self.page
+
+        async def close(self):
+            self.closed = True
+
+    async def open_browser(account_id, *, focus_existing):
+        assert account_id == "acc_check"
+        assert focus_existing is False
+        context = Context()
+        application.open_contexts[account_id] = context
+        return context
+
+    state = "logged_out"
+
+    async def detect_state(_page):
+        return state
+
+    monkeypatch.setattr(application, "open_account_browser", open_browser)
+    monkeypatch.setattr(application, "detect_login_state", detect_state)
+
+    async def run():
+        nonlocal state
+        result = []
+        for state in ("logged_out", "logged_in"):
+            result.append(await application.check_account_login("acc_check"))
+        return result
+
+    results = asyncio.run(run())
+    assert [item["login_status"] for item in results] == ["logged_out", "logged_in"]
+    assert application.account_row(application.get_account("acc_check"))["login_status"] == "logged_in"
+
+
 def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(application, "BASE_DIR", tmp_path)
     monkeypatch.setattr(application, "DATA_DIR", tmp_path / "data")
@@ -153,7 +210,7 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                 result = await application.read_account_login_methods(account["id"])
                 assert result["login_bindings"] == expected
                 assert result["doubao_id"] == "user_Example01"
-                assert result["login_status"] == "logged_in"
+                assert result["login_status"] == "unknown"
                 assert result["doubao_id_read"] is True
                 assert result["output_settings_applied"] is True
                 assert setting_clicks == ["media", "material"]
@@ -163,7 +220,7 @@ def test_read_login_methods_in_selected_profile(tmp_path, monkeypatch):
                     with pytest.raises(HTTPException) as caught:
                         await application.read_account_login_methods(account["id"])
                     assert caught.value.status_code == 409
-                    assert application.account_row(application.get_account(account["id"]))["login_status"] == "logged_out"
+                    assert application.account_row(application.get_account(account["id"]))["login_status"] == "unknown"
                     assert json.loads(application.get_account(account["id"])["login_methods"]) == expected
                     assert application.get_account(account["id"])["doubao_id"] == "user_Example01"
                     assert application.open_contexts[account["id"]].pages == [original]

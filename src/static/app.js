@@ -503,6 +503,7 @@
     if(!accounts.length)return;
     if(action==='delete'&&!confirm(`删除选中的 ${accounts.length} 个账号档案？\n\n登录资料和下载目录将移到回收站，任务记录保留。已打开窗口的账号需要先关闭窗口。`))return;
     if(action==='warm-up'&&!confirm(`依次在选中的 ${accounts.length} 个账号发送一条随机普通对话进行养号？\n\n账号会按顺序执行，至少等待 30 秒收到回复后关闭浏览器窗口并保留对话；发生异常也会关闭窗口并记录失败状态。正在执行网页视频任务的账号会跳过并报告失败。`))return;
+    if(action==='check-login'&&!confirm(`识别选中的 ${accounts.length} 个账号当前是否已登录豆包？\n\n只更新登录状态，不读取绑定信息。`))return;
     clearPendingButtonInteraction();
     const batch={label,done:0,total:accounts.length,paused:false,cancelled:false};
     state.accountBatch=batch;

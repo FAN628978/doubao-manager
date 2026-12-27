@@ -911,6 +911,43 @@ async def read_account_login_methods(account_id: str):
         accounts_being_read.discard(account_id)
 
 
+@app.post("/api/accounts/{account_id}/check-login")
+async def check_account_login(account_id: str):
+    """Check and persist an account's login state without reading its bindings."""
+    get_account(account_id)
+    if account_id in accounts_being_read:
+        raise HTTPException(409, "该账号正在读取，请稍后再试。")
+    if account_busy(account_id):
+        raise HTTPException(409, "该账号正在执行其他任务，请稍后再识别。")
+
+    accounts_being_read.add(account_id)
+    existing_context = open_contexts.get(account_id)
+    context = None
+    page = None
+    try:
+        context = await open_account_browser(account_id, focus_existing=False)
+        page = await context.new_page()
+        await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
+        login_state = await detect_login_state(page)
+        if login_state not in {"logged_in", "logged_out"}:
+            set_account_login_status(account_id, "unknown")
+            raise HTTPException(409, "无法确认该账号的登录状态，请打开豆包页面确认后重试。")
+        set_account_login_status(account_id, login_state)
+        return {**account_row(get_account(account_id)), "ok": True}
+    except BrowserError as exc:
+        raise HTTPException(409, "无法确认该账号的登录状态，请打开豆包页面确认后重试。") from exc
+    finally:
+        if page is not None:
+            with suppress(BrowserError):
+                await page.close()
+        if existing_context is None and context is not None and open_contexts.get(account_id) is context:
+            with suppress(BrowserError):
+                await context.close()
+            if open_contexts.get(account_id) is context:
+                open_contexts.pop(account_id, None)
+        accounts_being_read.discard(account_id)
+
+
 def _warmup_prompts() -> list[str]:
     with db() as conn:
         conn.execute(
@@ -1093,7 +1130,6 @@ async def read_and_save_account_details(account_id: str):
             with suppress(BrowserError):
                 await page.close()
     except LoginRequired as exc:
-        set_account_login_status(account_id, "logged_out")
         raise HTTPException(409, "请先在该账号的豆包窗口登录，再点击读取。") from exc
     except BrowserError as exc:
         raise HTTPException(409, "未能确认豆包账号管理页显示的绑定信息。请确认该账号已登录后重试。") from exc
@@ -1106,7 +1142,6 @@ async def read_and_save_account_details(account_id: str):
         )
         if not changed.rowcount:
             raise HTTPException(409, "读取期间账号档案已更改，请刷新后重试。")
-    set_account_login_status(account_id, "logged_in")
     if doubao_id is not None and output_settings_applied:
         await close_account_browser_context(account_id, read_context=context)
     return {**account_row(get_account(account_id)), "doubao_id_read": doubao_id is not None,

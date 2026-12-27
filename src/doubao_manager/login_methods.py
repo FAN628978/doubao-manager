@@ -109,11 +109,13 @@ async def read_account_details(page: Page) -> tuple[str | None, list[dict[str, s
     avatar = page.locator('button[data-testid="chat_header_avatar_button"]:visible, '
                           'button:visible:has([data-testid="chat_header_avatar_button"]), '
                           '[aria-haspopup="menu"]:visible:has([data-testid="chat_header_avatar_button"])').first
-    login_state = await detect_login_state(page)
-    if login_state == "logged_out":
+    login = page.locator('[data-testid="to_login_button"]:visible')
+    if await page.evaluate("() => window._ROUTER_DATA?.loaderData?.chat_layout?.chat_layout"
+                           "?.accountInfo?.data?.is_visitor_account === true"):
         raise LoginRequired
-    if login_state != "logged_in":
-        raise BrowserError("无法确认豆包登录状态")
+    await settings.or_(avatar).or_(login).first.wait_for()
+    if await login.count():
+        raise LoginRequired
     if not await settings.count():
         await avatar.click()
     await settings.first.click()
