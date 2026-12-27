@@ -126,6 +126,7 @@ def init_db() -> None:
                 login_methods TEXT,
                 doubao_id TEXT,
                 paused INTEGER NOT NULL DEFAULT 0,
+                paused_until TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 last_opened_at TEXT
@@ -167,6 +168,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE accounts ADD COLUMN doubao_id TEXT")
         if "paused" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
+        if "paused_until" not in account_columns:
+            conn.execute("ALTER TABLE accounts ADD COLUMN paused_until TEXT NOT NULL DEFAULT ''")
         # Persist only paths relative to the executable. This makes a copied data folder
         # portable even when the new release is extracted to a different absolute path.
         for row in conn.execute("SELECT id, profile_dir FROM accounts").fetchall():
@@ -326,6 +329,7 @@ def account_row(row: sqlite3.Row) -> dict:
         "login_bindings": bindings,
         "doubao_id": row["doubao_id"],
         "paused": bool(row["paused"]),
+        "paused_until": row["paused_until"] or "",
         "archived": bool(row["archived"]),
         "profile_dir": row["profile_dir"],
         "created_at": row["created_at"],
@@ -355,6 +359,22 @@ def get_account(account_id: str) -> sqlite3.Row:
         row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="账号档案不存在")
+    paused_until = row["paused_until"] or ""
+    if row["paused"] and paused_until:
+        try:
+            expires = datetime.fromisoformat(paused_until.replace("Z", "+00:00"))
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=datetime.now().astimezone().tzinfo)
+            if expires <= datetime.now(timezone.utc).astimezone(expires.tzinfo):
+                with db() as conn:
+                    conn.execute(
+                        "UPDATE accounts SET paused=0, paused_until='' WHERE id=? AND paused_until=?",
+                        (account_id, paused_until),
+                    )
+                with db() as conn:
+                    row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        except (TypeError, ValueError):
+            pass
     return row
 
 
@@ -757,10 +777,13 @@ async def list_accounts(include_archived: bool = False):
     query = "SELECT * FROM accounts" + ("" if include_archived else " WHERE archived = 0") + " ORDER BY created_at DESC, rowid DESC"
     with db() as conn:
         rows = conn.execute(query).fetchall()
-        return [
-            {**account_row(row), "sequence": index, "quota": quota_summary(conn, row["id"])}
-            for index, row in enumerate(rows, 1)
-        ]
+        account_ids = [row["id"] for row in rows]
+        quotas = {account_id: quota_summary(conn, account_id) for account_id in account_ids}
+    rows = [get_account(account_id) for account_id in account_ids]
+    return [
+        {**account_row(row), "sequence": index, "quota": quotas[row["id"]]}
+        for index, row in enumerate(rows, 1)
+    ]
 
 
 @app.get("/api/accounts/{account_id}/quota")
@@ -869,7 +892,7 @@ async def open_account(account_id: str):
 async def pause_account(account_id: str):
     get_account(account_id)
     with db() as conn:
-        conn.execute("UPDATE accounts SET paused = 1 WHERE id = ?", (account_id,))
+        conn.execute("UPDATE accounts SET paused = 1, paused_until = '' WHERE id = ?", (account_id,))
     return {"ok": True, "account_id": account_id, "paused": True}
 
 
@@ -877,7 +900,7 @@ async def pause_account(account_id: str):
 async def resume_account(account_id: str):
     get_account(account_id)
     with db() as conn:
-        conn.execute("UPDATE accounts SET paused = 0 WHERE id = ?", (account_id,))
+        conn.execute("UPDATE accounts SET paused = 0, paused_until = '' WHERE id = ?", (account_id,))
     return {"ok": True, "account_id": account_id, "paused": False}
 
 

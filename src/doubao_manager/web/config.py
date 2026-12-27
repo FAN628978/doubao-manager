@@ -27,6 +27,10 @@ MANUAL_FAILED = "MANUAL_CONFIRMED_FAILED"
 USER_CANCELED = "USER_CANCELED"
 DAILY_QUOTA_EXHAUSTED = "DAILY_VIDEO_QUOTA_EXHAUSTED"
 DAILY_QUOTA_NOTICE = "今日视频生成免费额度已用完"
+ROLLING_QUOTA_EXHAUSTED = "ROLLING_VIDEO_QUOTA_EXHAUSTED"
+# The rolling free quota notice includes a concrete recovery time, for example
+# “当前近 7 天免费额度已用完，预计 12 月 30 日 10:27 恢复”。
+ROLLING_QUOTA_NOTICE = "当前近 7 天免费额度已用完"
 MODEL_SUBMISSION_UNSUPPORTED = "MODEL_SUBMISSION_UNSUPPORTED"
 # The default keeps the existing model-rejection detection behavior while allowing
 # operators to replace it from the task settings panel.

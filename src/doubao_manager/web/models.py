@@ -149,6 +149,6 @@ class QueueAccountRequest(BaseModel):
 
 
 class ReviewNeeded(Exception):
-    def __init__(self, code: str, message: str):
-        self.code, self.message = code, message
+    def __init__(self, code: str, message: str, pause_until: str = ""):
+        self.code, self.message, self.pause_until = code, message, pause_until
         super().__init__(message)

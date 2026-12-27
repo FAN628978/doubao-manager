@@ -30,6 +30,8 @@ from .config import (
     CREATION_VIDEO_TAB_CANDIDATES,
     DAILY_QUOTA_EXHAUSTED,
     DAILY_QUOTA_NOTICE,
+    ROLLING_QUOTA_EXHAUSTED,
+    ROLLING_QUOTA_NOTICE,
     DEFAULT_VIDEO_SUBMIT_ENTRY,
     DETAIL_PANEL,
     DETAIL_SAVE,
@@ -62,6 +64,7 @@ from .utils import (
     automatic_step_delay,
     concise_job_title,
     confirmation_result_poll_interval,
+    quota_resume_at_from_text,
     safe,
     set_job_page_title,
     ts,
@@ -679,7 +682,9 @@ async def read_state(page, detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETEC
       if (result) cards += result.querySelectorAll('video').length;
       const text = (document.body?.innerText || '').slice(-5500);
       const scope = lastText || text.slice(-1500);
-      const hasQuotaNotice = value => (value || '').replace(/\s+/g, '').includes(cfg.dailyQuotaNotice);
+      const compact = value => (value || '').replace(/\s+/g, '');
+      const hasQuotaNotice = value => compact(value).includes(cfg.dailyQuotaNotice);
+      const hasRollingQuotaNotice = value => compact(value).includes(cfg.rollingQuotaNotice);
       let unsupportedModelSubmission = false;
       try {
         unsupportedModelSubmission = new RegExp(cfg.accountSwitchDetectionPattern, 'i').test(lastText);
@@ -694,8 +699,18 @@ async def read_state(page, detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETEC
               !notice.closest(cfg.messageSel + ',' + sentRow) && hasQuotaNotice(notice.innerText)) ||
           !Array.from(document.querySelectorAll(cfg.messageSel + ',' + sentRow))
             .some(message => hasQuotaNotice(message.innerText))));
+      const rollingQuotaExhausted = hasRollingQuotaNotice(last?.innerText) ||
+        (hasRollingQuotaNotice(text) && (
+          Array.from(document.querySelectorAll('[role="alert"],[role="status"],[role="dialog"],[aria-modal="true"]'))
+            .some(notice => notice.getClientRects().length &&
+              !notice.closest(cfg.messageSel + ',' + sentRow) && hasRollingQuotaNotice(notice.innerText)) ||
+          !Array.from(document.querySelectorAll(cfg.messageSel + ',' + sentRow))
+            .some(message => hasRollingQuotaNotice(message.innerText))));
+      const quotaText = [lastText, text].find(value => hasRollingQuotaNotice(value)) || '';
+      const quotaResumeMatch = quotaText.replace(/\s+/g, '').match(/(?:预计|预计将于)(?:\d{4}年)?\d{1,2}月\d{1,2}日\d{1,2}:\d{2}恢复/);
       return {videoUrls, videoUrl: videoUrls.at(-1) || null, url: location.href, text,
         messageCount: messages.length, lastMessageText: lastText.slice(-2000), videoCards: cards, dailyQuotaExhausted,
+        rollingQuotaExhausted, quotaResumeText: quotaResumeMatch ? quotaResumeMatch[0] : '',
         unsupportedModelSubmission,
         awaitingConfirm: new RegExp(cfg.confirmAsk).test(scope) && !cards,
         asksToStartVideo: /确认后[，,]?我再开始生成视频|是否.{0,12}开始生成视频/.test(lastText.replace(/\s+/g, '')),
@@ -713,6 +728,7 @@ async def read_state(page, detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETEC
     }""", {"messageSel": ASSISTANT_MESSAGE, "cardSel": VIDEO_CARD,
            "confirmAsk": CONFIRM_ASK, "started": GENERATION_STARTED,
            "dailyQuotaNotice": DAILY_QUOTA_NOTICE,
+           "rollingQuotaNotice": ROLLING_QUOTA_NOTICE,
            "accountSwitchDetectionPattern": detection_pattern or DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN})
 
 
@@ -724,6 +740,20 @@ async def read_state_for_detection(page, detection_pattern: str):
 
 
 def check_daily_video_quota(state):
+    state_text = state.get("lastMessageText") or state.get("text") or ""
+    rolling_exhausted = state.get("rollingQuotaExhausted") or (
+        ROLLING_QUOTA_NOTICE.replace(" ", "") in re.sub(r"\s+", "", state_text)
+    )
+    if rolling_exhausted:
+        resume_at = quota_resume_at_from_text(
+            state.get("quotaResumeText") or state_text
+        )
+        suffix = f"，预计 {resume_at} 恢复" if resume_at else ""
+        raise ReviewNeeded(
+            ROLLING_QUOTA_EXHAUSTED,
+            "豆包提示近 7 天视频生成免费额度已用完" + suffix,
+            pause_until=resume_at,
+        )
     if state.get("dailyQuotaExhausted"):
         raise ReviewNeeded(DAILY_QUOTA_EXHAUSTED, "豆包提示今日视频生成免费额度已用完")
 

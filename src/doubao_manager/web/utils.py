@@ -13,6 +13,8 @@ def error_code_from_exception(exc: BaseException) -> str:
     if code:
         return str(code)[:120]
     message = str(getattr(exc, "detail", "") or exc)
+    if re.search(r"当前\s*近\s*7\s*天\s*免费额度\s*已用完", message):
+        return "ROLLING_VIDEO_QUOTA_EXHAUSTED"
     for pattern, error_code in (
         (r"登录", "LOGIN_REQUIRED"),
         (r"人机验证|安全验证|验证码|captcha", "VERIFICATION_REQUIRED"),
@@ -26,6 +28,40 @@ def error_code_from_exception(exc: BaseException) -> str:
         if re.search(pattern, message, re.I):
             return error_code
     return type(exc).__name__.upper()
+
+
+def quota_resume_at_from_text(message: str, *, now: datetime | None = None) -> str:
+    """Parse the local recovery time shown by Doubao's rolling quota notice."""
+    text = re.sub(r"\s+", "", str(message or ""))
+    match = re.search(
+        r"(?:预计|预计将于)(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日"
+        r"(\d{1,2}):(\d{2})恢复",
+        text,
+    )
+    if not match:
+        return ""
+    current = now.astimezone() if now is not None else datetime.now().astimezone()
+    year = int(match.group(1) or current.year)
+    try:
+        result = current.replace(
+            year=year,
+            month=int(match.group(2)),
+            day=int(match.group(3)),
+            hour=int(match.group(4)),
+            minute=int(match.group(5)),
+            second=0,
+            microsecond=0,
+        )
+    except ValueError:
+        return ""
+    # The year is commonly omitted. A date from an earlier calendar day refers
+    # to the next calendar year, which keeps the pause useful across New Year.
+    if not match.group(1) and result <= current and result.date() != current.date():
+        try:
+            result = result.replace(year=result.year + 1)
+        except ValueError:
+            return ""
+    return result.isoformat(timespec="seconds")
 
 
 def ts(): return datetime.now(timezone.utc).isoformat(timespec="seconds")

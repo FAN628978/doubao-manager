@@ -16,7 +16,22 @@ from .config import (
 from .utils import ts
 
 def account_value(account, key: str, default=None):
-    return account[key] if key in account.keys() else default
+    if key not in account.keys():
+        return default
+    value = account[key]
+    if key == "paused" and value and "paused_until" in account.keys():
+        paused_until = account["paused_until"] or ""
+        if paused_until:
+            try:
+                expires = datetime.fromisoformat(paused_until.replace("Z", "+00:00"))
+                if expires.tzinfo is None:
+                    expires = expires.replace(tzinfo=datetime.now().astimezone().tzinfo)
+                now = datetime.now(timezone.utc).astimezone(expires.tzinfo)
+                if expires <= now:
+                    return 0
+            except (TypeError, ValueError):
+                pass
+    return value
 
 
 def local_day() -> str:

@@ -32,6 +32,7 @@ from .config import (
     CHAT_PAGE_URL,
     DAILY_QUOTA_EXHAUSTED,
     DAILY_VIDEO_SECONDS,
+    ROLLING_QUOTA_EXHAUSTED,
     MANUAL_FAILED,
     MANUAL_WAIT,
     MAX_IMAGE,
@@ -81,7 +82,7 @@ from .quota import (
 )
 from .schema import default_processing_limit, ensure_schema as ensure_web_schema
 from .schema import read_browser_zoom_percent
-from .utils import adaptive_poll, automatic_step_delay, concise_job_title, error_code_from_exception, safe, set_job_page_title, ts
+from .utils import adaptive_poll, automatic_step_delay, concise_job_title, error_code_from_exception, quota_resume_at_from_text, safe, set_job_page_title, ts
 
 logger = logging.getLogger(__name__)
 
@@ -1485,6 +1486,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         recovering_download = False
         ctx = None
         worker_error_code = ""
+        worker_pause_until = ""
         try:
             async with browser_slot(jobid, queued_worker=True):
                 with db() as c:
@@ -1685,6 +1687,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         except ReviewNeeded as e:
             emit(jobid, "needs_review", e.message, code=e.code)
             worker_error_code = e.code
+            worker_pause_until = getattr(e, "pause_until", "") or ""
         except Exception as e:
             emit(jobid, "needs_review", str(e)[:350], code="WORKER_EXCEPTION")
             worker_error_code = "WORKER_EXCEPTION"
@@ -1704,6 +1707,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 await release_account_slot_if_finished(jobid, req.account_id)
             if worker_error_code == DAILY_QUOTA_EXHAUSTED and not recovering_download:
                 await retry_after_daily_video_quota(jobid, req.account_id)
+            elif worker_error_code == ROLLING_QUOTA_EXHAUSTED and not recovering_download:
+                pause_account_until(req.account_id or "", worker_pause_until, jobid)
             elif (
                 worker_error_code
                 and not recovering_download
@@ -1880,6 +1885,38 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         except HTTPException:
             return account_id
         return account_value(row, "name", "") or account_id
+
+    def pause_account_until(account_id: str, pause_until: str, jobid: str = "") -> bool:
+        """Pause an account for a rolling quota window and persist its expiry."""
+        if not account_id or not pause_until:
+            return False
+        try:
+            expires = datetime.fromisoformat(pause_until.replace("Z", "+00:00"))
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=datetime.now().astimezone().tzinfo)
+        except (TypeError, ValueError):
+            return False
+        if expires <= datetime.now(timezone.utc).astimezone(expires.tzinfo):
+            return False
+        message = (
+            f"账号 {account_label(account_id)} 近 7 天免费额度已用完，"
+            f"暂停使用至 {pause_until}，到期后自动恢复"
+        )
+        with db() as c:
+            changed = c.execute(
+                "UPDATE accounts SET paused=1, paused_until=? WHERE id=?",
+                (pause_until, account_id),
+            )
+            if not changed.rowcount:
+                return False
+            if jobid:
+                row = c.execute("SELECT status FROM jobs WHERE id=?", (jobid,)).fetchone()
+                if row:
+                    c.execute(
+                        "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
+                        (jobid, row["status"], message, ts()),
+                    )
+        return True
 
     def release_job_quota_hold(jobid: str) -> None:
         """Give back a reservation held by a job that never started executing."""
@@ -2608,7 +2645,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             raise HTTPException(409, "当前任务尚未分配账号")
         message = f"账号 {account_label(account_id)} 已暂停使用，可在账号管理中恢复"
         with db() as c:
-            if not c.execute("UPDATE accounts SET paused=1 WHERE id=?", (account_id,)).rowcount:
+            if not c.execute("UPDATE accounts SET paused=1, paused_until='' WHERE id=?", (account_id,)).rowcount:
                 raise HTTPException(404, "账号不存在")
             c.execute(
                 "INSERT INTO video_web_events(job_id,status,message,timestamp) VALUES(?,?,?,?)",
@@ -3834,6 +3871,12 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             await page.wait_for_timeout(1500)
             state = await read_state(page)
             text = state.get("text") or ""
+            if state.get("rollingQuotaExhausted"):
+                pause_until = quota_resume_at_from_text(
+                    state.get("quotaResumeText") or state.get("lastMessageText") or text
+                )
+                pause_account_until(account_id, pause_until, jobid)
+                raise HTTPException(409, "账号近 7 天免费额度已用完，已暂停至恢复时间")
             if re.search(r"登录后才能|请先登录|扫码登录", text):
                 raise HTTPException(409, "需要先在该账号浏览器登录豆包")
             if re.search(r"人机验证|安全验证|验证码|captcha", text, re.I):
@@ -4172,6 +4215,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         recovering_download = False
         daily_quota_exhausted = False
         unsupported_model_submission = False
+        rolling_quota_pause_until = ""
         try:
             detection_pattern = account_switch_settings()["detection_pattern"]
             try:
@@ -4195,6 +4239,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 emit(jobid, "needs_review", e.message, code=e.code)
                 daily_quota_exhausted = e.code == DAILY_QUOTA_EXHAUSTED
                 unsupported_model_submission = e.code == MODEL_SUBMISSION_UNSUPPORTED
+                if e.code == ROLLING_QUOTA_EXHAUSTED:
+                    rolling_quota_pause_until = getattr(e, "pause_until", "") or ""
         except Exception as e:
             if preserve_downloaded:
                 emit(jobid, "downloaded", "重新下载失败，已保留原归档视频：" + str(e)[:300], code="RECALL_EXCEPTION")
@@ -4211,6 +4257,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 )
             elif daily_quota_exhausted and not recovering_download:
                 await retry_after_daily_video_quota(jobid, account_id)
+            elif rolling_quota_pause_until and not recovering_download:
+                pause_account_until(account_id, rolling_quota_pause_until, jobid)
             if download_succeeded:
                 await cleanup_downloaded_browser(jobid, account_id, page=page)
 
