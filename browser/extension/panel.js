@@ -30,6 +30,9 @@
         <header><div><b>分镜任务</b><span data-role="status">正在识别当前任务…</span></div>
           <nav><button data-action="settings" title="扩展设置">⚙</button><button data-action="collapse" title="折叠">−</button><button data-action="close" title="关闭">×</button></nav>
         </header>
+        <div class="db-panel-options">
+          <label class="db-auto-accept"><span>自动接单</span><input data-role="auto-accept" type="checkbox" role="switch" aria-label="自动接单"><i aria-hidden="true"></i></label>
+        </div>
         <form class="db-processing-limit" hidden>
           <label for="processing-limit">全局并发数</label>
           <input id="processing-limit" type="number" min="0" step="1" required aria-describedby="limit-hint">
@@ -39,6 +42,52 @@
         <footer data-role="feedback">扩展不会影响后台自动任务</footer>
       </section>`;
     shadow.appendChild(root);
+    const autoAcceptToggle = root.querySelector('[data-role="auto-accept"]');
+    let autoAcceptBusy = false;
+    const runtimeMessage = message => new Promise(resolve => {
+      chrome.runtime.sendMessage(message, response => resolve(
+        chrome.runtime.lastError ? {ok: false, error: chrome.runtime.lastError.message} : response
+      ));
+    });
+    async function loadAutoAccept() {
+      if (autoAcceptBusy) return;
+      autoAcceptBusy = true;
+      autoAcceptToggle.disabled = true;
+      try {
+        const result = await runtimeMessage({type: "hub.autoAccept.get"});
+        if (!result?.ok) throw new Error(result?.error || "无法读取自动接单状态");
+        autoAcceptToggle.checked = Boolean(result.data?.auto_accept);
+        autoAcceptToggle.closest("label").title = autoAcceptToggle.checked ? "自动领取新的调度中心任务" : "已停止自动领取调度中心任务";
+      } catch (error) {
+        const footer = root.querySelector('[data-role="feedback"]');
+        footer.textContent = error.message;
+        footer.classList.add("is-error");
+      } finally {
+        autoAcceptBusy = false;
+        autoAcceptToggle.disabled = false;
+      }
+    }
+    autoAcceptToggle.addEventListener("change", async () => {
+      const enabled = autoAcceptToggle.checked;
+      autoAcceptBusy = true;
+      autoAcceptToggle.disabled = true;
+      try {
+        const result = await runtimeMessage({type: "hub.autoAccept.update", enabled});
+        if (!result?.ok) throw new Error(result?.error || "无法保存自动接单设置");
+        autoAcceptToggle.checked = Boolean(result.data?.auto_accept);
+        root.querySelector('[data-role="feedback"]').textContent = autoAcceptToggle.checked ? "自动接单已开启" : "自动接单已关闭";
+        root.querySelector('[data-role="feedback"]').classList.remove("is-error");
+      } catch (error) {
+        autoAcceptToggle.checked = !enabled;
+        root.querySelector('[data-role="feedback"]').textContent = error.message;
+        root.querySelector('[data-role="feedback"]').classList.add("is-error");
+      } finally {
+        autoAcceptBusy = false;
+        autoAcceptToggle.disabled = false;
+      }
+    });
+    loadAutoAccept();
+    setInterval(loadAutoAccept, 5000);
     const composerSelector = '[data-testid="chat_input"]';
     const sendSelector = ['[data-testid="chat_input_send_button"]',
       `${composerSelector} button[aria-label*="发送"]`, `${composerSelector} button[type="submit"]`].join(",");

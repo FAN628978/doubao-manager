@@ -108,7 +108,8 @@ def local_ui(request: Request):
     if request.url.hostname not in allowed or not request.client or request.client.host not in allowed:
         raise HTTPException(403, "请从本机管理工具操作")
     origin = request.headers.get("origin")
-    if origin and (urlsplit(origin).netloc != request.url.netloc or urlsplit(origin).scheme != request.url.scheme):
+    extension_origin = bool(origin and urlsplit(origin).scheme == "chrome-extension" and urlsplit(origin).netloc)
+    if origin and not extension_origin and (urlsplit(origin).netloc != request.url.netloc or urlsplit(origin).scheme != request.url.scheme):
         raise HTTPException(403, "请求来源无效")
 
 

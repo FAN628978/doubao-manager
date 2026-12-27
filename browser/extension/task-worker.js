@@ -52,6 +52,18 @@ const handlers = {
     if (!isZoomPercent(settings?.zoom_percent)) throw new Error("无效的页面缩放比例");
     return settings.zoom_percent;
   },
+  async "hub.autoAccept.get"() {
+    const status = await localApi("/api/hub/status", {
+      cache: "no-store", signal: AbortSignal.timeout(3000)
+    });
+    return {auto_accept: Boolean(status?.auto_accept)};
+  },
+  async "hub.autoAccept.update"(message) {
+    const result = await localApi("/api/hub/auto-accept", {
+      method: "PUT", body: JSON.stringify({auto_accept: Boolean(message.enabled)})
+    });
+    return {auto_accept: Boolean(result?.auto_accept)};
+  },
   async "task.applyZoom"(message, sender) {
     const zoomPercent = message.zoomPercent;
     if (!isZoomPercent(zoomPercent)) throw new Error("无效的页面缩放比例");
