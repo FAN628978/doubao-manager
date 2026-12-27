@@ -30,7 +30,7 @@ if [ ! -x "$PYTHON" ]; then
 fi
 
 echo "正在安装项目依赖..."
-uv pip install --python "$PYTHON" -r "$ROOT/requirements.txt"
+uv pip install --python "$PYTHON" --default-index "https://pypi.tuna.tsinghua.edu.cn/simple" -r "$ROOT/requirements.txt"
 echo "正在检查项目专用 Chrome..."
 "$PYTHON" "$ROOT/scripts/install_chrome.py" --if-missing
 
