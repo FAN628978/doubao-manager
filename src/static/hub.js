@@ -16,6 +16,7 @@
       autoAccept.closest('label').title = e.message;
     } finally {
       acceptBusy = false;
+      autoAccept.disabled = false;
     }
   }
   autoAccept.addEventListener('change', async () => {
