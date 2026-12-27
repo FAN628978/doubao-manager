@@ -5,6 +5,7 @@ import json
 import math
 import os
 import platform
+import stat
 import shutil
 import subprocess
 import tempfile
@@ -283,11 +284,42 @@ def _safe_extract(archive: Path, destination: Path) -> None:
             if corrupt:
                 raise ChromeInstallError(f"项目 Chrome 压缩包校验失败：{corrupt}")
             destination_root = destination.resolve()
+            directory_modes: list[tuple[Path, int]] = []
             for member in package.infolist():
                 target = (destination / member.filename).resolve()
                 if target != destination_root and destination_root not in target.parents:
                     raise ChromeInstallError("项目 Chrome 压缩包包含不安全路径，已停止安装")
-            package.extractall(destination)
+                mode = (member.external_attr >> 16) & 0xFFFF
+                is_directory = member.is_dir() or member.filename.endswith(("/", "\\"))
+                if is_directory:
+                    target.mkdir(parents=True, exist_ok=True)
+                    if mode:
+                        directory_modes.append((target, mode & 0o7777))
+                    continue
+
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if os.path.lexists(target):
+                    if target.is_dir() and not target.is_symlink():
+                        shutil.rmtree(target)
+                    else:
+                        target.unlink()
+                is_symlink = platform.system().lower() != "windows" and stat.S_ISLNK(mode)
+                if is_symlink:
+                    link_target = os.fsdecode(package.read(member))
+                    if os.path.isabs(link_target):
+                        raise ChromeInstallError("项目 Chrome 压缩包包含不安全符号链接")
+                    resolved_link = (target.parent / link_target).resolve()
+                    if resolved_link != destination_root and destination_root not in resolved_link.parents:
+                        raise ChromeInstallError("项目 Chrome 压缩包包含不安全符号链接")
+                    os.symlink(link_target, target)
+                    continue
+
+                with package.open(member) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+                if mode:
+                    target.chmod(mode & 0o7777)
+            for directory, mode in sorted(directory_modes, key=lambda item: len(item[0].parts), reverse=True):
+                directory.chmod(mode)
     except ChromeInstallError:
         raise
     except (OSError, zipfile.BadZipFile) as exc:
