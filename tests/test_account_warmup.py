@@ -3,7 +3,7 @@ import asyncio
 import app as application
 
 
-def test_warm_up_account_sends_one_prompt_and_keeps_context(tmp_path, monkeypatch):
+def test_warm_up_account_sends_one_prompt_and_closes_context_after_reply(tmp_path, monkeypatch):
     monkeypatch.setattr(application, "BASE_DIR", tmp_path)
     monkeypatch.setattr(application, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(application, "DB_PATH", tmp_path / "accounts.sqlite3")
@@ -59,7 +59,7 @@ def test_warm_up_account_sends_one_prompt_and_keeps_context(tmp_path, monkeypatc
         sent.append(prompt)
 
     monkeypatch.setattr(application, "open_account_browser", open_browser)
-    monkeypatch.setattr(application, "send_composer_text", send_text)
+    monkeypatch.setattr(application, "_send_warmup_prompt", send_text)
     async def wait_for_reply(_page, _baseline_count):
         return None
 
@@ -76,5 +76,5 @@ def test_warm_up_account_sends_one_prompt_and_keeps_context(tmp_path, monkeypatc
     assert result["ok"] is True
     assert sent == ["自定义养号对话"]
     assert not context.page.closed
-    assert not context.closed
-    assert application.open_contexts["acc_warm"] is context
+    assert context.closed
+    assert "acc_warm" not in application.open_contexts

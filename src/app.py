@@ -19,7 +19,13 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from playwright.async_api import async_playwright, BrowserContext, Error as BrowserError, Playwright
+from playwright.async_api import (
+    async_playwright,
+    BrowserContext,
+    Error as BrowserError,
+    Playwright,
+    TimeoutError as PlaywrightTimeoutError,
+)
 
 from doubao_manager.account_names import read_doubao_account_name
 from doubao_manager.hub_control import HubControl
@@ -31,7 +37,7 @@ from doubao_manager.chrome_runtime import (
     set_doubao_zoom_preferences,
 )
 from doubao_manager.web.schema import read_browser_zoom_percent
-from doubao_manager.web.automation import send_composer_text
+from doubao_manager.web.config import EDITOR_SELECTORS, SUBMIT_SELECTORS
 
 from doubao_manager.windows_taskbar import (
     account_title_prefix,
@@ -904,22 +910,64 @@ async def _wait_for_warmup_reply(page, baseline_count: int) -> None:
         timeout_seconds = max(5.0, float(os.getenv("DOUBAO_WARMUP_REPLY_TIMEOUT", "90")))
     except (TypeError, ValueError):
         timeout_seconds = 90.0
+    try:
+        minimum_wait_seconds = max(
+            30.0, float(os.getenv("DOUBAO_WARMUP_REPLY_MIN_WAIT", "30"))
+        )
+    except (TypeError, ValueError):
+        minimum_wait_seconds = 30.0
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout_seconds
+    started_at = loop.time()
+    deadline = started_at + timeout_seconds
     reply_seen_at = None
     while loop.time() < deadline:
+        elapsed = loop.time() - started_at
         count = await page.locator('[data-testid="receive_message"]').count()
         if count > baseline_count:
             if reply_seen_at is None:
                 reply_seen_at = loop.time()
             stop = page.locator(
                 '[data-testid="chat_input_stop_button"]:visible, '
+                '[data-testid*="stop" i]:visible, '
                 'button[aria-label*="停止"]:visible'
             )
-            if not await stop.count() and loop.time() - reply_seen_at >= 2:
+            if (
+                elapsed >= minimum_wait_seconds
+                and not await stop.count()
+                and loop.time() - reply_seen_at >= 2
+            ):
                 return
         await page.wait_for_timeout(500)
     raise HTTPException(409, "养号消息已发送，但等待豆包回复超时。")
+
+
+async def _send_warmup_prompt(page, prompt: str) -> None:
+    deadline = asyncio.get_running_loop().time() + 45
+    while asyncio.get_running_loop().time() < deadline:
+        for selector in EDITOR_SELECTORS:
+            try:
+                loc = page.locator(selector)
+                for index in range(min(await loc.count(), 8)):
+                    editor = loc.nth(index)
+                    if not await editor.is_visible() or not await editor.is_editable():
+                        continue
+                    if await editor.get_attribute("readonly") is not None:
+                        continue
+                    try:
+                        await editor.fill(prompt, timeout=3000)
+                    except (PlaywrightTimeoutError, BrowserError):
+                        continue
+                    for submit_selector in SUBMIT_SELECTORS:
+                        submit_loc = page.locator(submit_selector)
+                        for submit_index in range(min(await submit_loc.count(), 8)):
+                            submit = submit_loc.nth(submit_index)
+                            if await submit.is_visible() and await submit.is_enabled():
+                                await submit.click(timeout=3000)
+                                return
+            except (PlaywrightTimeoutError, BrowserError):
+                continue
+        await page.wait_for_timeout(500)
+    raise HTTPException(409, "养号页面输入框未就绪，请稍后重试。")
 
 
 @app.post("/api/accounts/{account_id}/warm-up")
@@ -944,13 +992,14 @@ async def warm_up_account(account_id: str):
         if await login.count():
             raise HTTPException(409, "请先在该账号的豆包窗口登录，再执行养号。")
         baseline_count = await page.locator('[data-testid="receive_message"]').count()
-        await send_composer_text(page, prompt)
+        await _send_warmup_prompt(page, prompt)
         await _wait_for_warmup_reply(page, baseline_count)
+        await close_account_browser_context(account_id)
         return {
             "ok": True,
             "account_id": account_id,
             "prompt": prompt,
-            "message": "已发送养号对话并收到回复；对话已保留。",
+            "message": "已发送养号对话并收到回复；浏览器窗口已关闭，对话已保留。",
         }
     except HTTPException:
         raise
