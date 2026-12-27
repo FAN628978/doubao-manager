@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
@@ -74,6 +75,9 @@ open_contexts: dict[str, BrowserContext] = {}
 context_locks: dict[str, asyncio.Lock] = {}
 accounts_being_read: set[str] = set()
 accounts_being_warmed: set[str] = set()
+ACCOUNT_WARMUP_MAX_WINDOWS = 4
+warmup_window_reservations: set[str] = set()
+warmup_window_reservations_lock = threading.Lock()
 logger = logging.getLogger(__name__)
 
 ACCOUNT_WARMUP_PROMPTS = (
@@ -724,6 +728,19 @@ async def close_account_browser_context(account_id: str, *, read_context: Browse
             open_contexts.pop(account_id)
 
 
+async def force_close_account_browser_context(account_id: str, context: BrowserContext) -> None:
+    """Best-effort cleanup for a warm-up failure without hiding the failure itself."""
+    try:
+        await close_account_browser_context(account_id)
+        return
+    except Exception:
+        logger.warning("养号异常后关闭账号窗口失败 %s", account_id, exc_info=True)
+    with suppress(Exception):
+        await context.close()
+    if open_contexts.get(account_id) is context:
+        open_contexts.pop(account_id, None)
+
+
 def existing_account_browser_context(account_id: str) -> BrowserContext | None:
     """Return an already-open account context without launching Chrome."""
     return open_contexts.get(account_id)
@@ -732,6 +749,19 @@ def existing_account_browser_context(account_id: str) -> BrowserContext | None:
 def browser_window_accounts() -> set[str]:
     # The per-account lock covers both Chrome launch and the entire close operation.
     return open_contexts.keys() | {aid for aid, lock in context_locks.items() if lock.locked()}
+
+
+def _reserve_warmup_window(account_id: str) -> bool | None:
+    """Reserve one of the four warm-up windows, or wait if all are occupied."""
+    with warmup_window_reservations_lock:
+        if account_id in open_contexts:
+            warmup_window_reservations.add(account_id)
+            return True
+        occupied = browser_window_accounts() | set(warmup_window_reservations)
+        if len(occupied) >= ACCOUNT_WARMUP_MAX_WINDOWS:
+            return None
+        warmup_window_reservations.add(account_id)
+        return True
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -989,10 +1019,18 @@ async def warm_up_account(account_id: str):
         raise HTTPException(409, "该账号正在养号，请稍后再试。")
 
     accounts_being_warmed.add(account_id)
+    reserved_window = False
     context = None
     page = None
-    prompt = random.choice(_warmup_prompts())
+    prompt = None
     try:
+        prompt = random.choice(_warmup_prompts())
+        while True:
+            reservation = _reserve_warmup_window(account_id)
+            if reservation is not None:
+                reserved_window = reservation
+                break
+            await asyncio.sleep(0.25)
         context = await open_account_browser(account_id, focus_existing=False)
         page = await context.new_page()
         await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
@@ -1012,12 +1050,18 @@ async def warm_up_account(account_id: str):
             "prompt": prompt,
             "message": "已发送养号对话并收到回复；浏览器窗口已关闭，对话已保留。",
         }
-    except HTTPException:
+    except HTTPException as exc:
+        logger.warning("养号失败 %s：%s", account_id, exc.detail)
         raise
     except Exception as exc:
         logger.warning("账号 %s 养号失败", account_id, exc_info=True)
         raise HTTPException(409, f"养号失败：{str(exc)[:240]}") from exc
     finally:
+        if context is not None and open_contexts.get(account_id) is context:
+            await force_close_account_browser_context(account_id, context)
+        if reserved_window:
+            with warmup_window_reservations_lock:
+                warmup_window_reservations.discard(account_id)
         accounts_being_warmed.discard(account_id)
 
 
