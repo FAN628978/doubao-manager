@@ -591,6 +591,7 @@
     const duplicateIds=new Set(state.accounts.filter(a=>doubaoIdCounts.get(doubaoId(a))>1).map(a=>a.id));
     const matches={
       unread:a=>!doubaoId(a)||!Array.isArray(a.login_bindings)||a.login_bindings.some(b=>!b.value),
+      nologin:a=>!doubaoId(a),
       duplicate:a=>duplicateIds.has(a.id),
       multi:a=>new Set(a.login_bindings?.map(b=>b.method)).size>=2,
       paused:a=>Boolean(a.paused),
@@ -624,11 +625,18 @@
     </tr>`).join(''):`<tr><td colspan="8"><div class="empty"><div class="empty-icon">◎</div>${emptyMessage}</div></td></tr>`;
     const busy=Boolean(state.accountBatch);
     const unread=list.filter(matches.unread);
+    const noLogin=list.filter(matches.nologin);
     const selectUnread=$('accountSelectUnread');
     selectUnread.disabled=busy||!unread.length;
     selectUnread.onclick=()=>{
       state.selectedAccountIds=new Set(unread.map(a=>a.id));
       $('accountBatchAction').value='read-login-methods';
+      renderAccounts();
+    };
+    const selectNoLogin=$('accountSelectNoLogin');
+    selectNoLogin.disabled=busy||!noLogin.length;
+    selectNoLogin.onclick=()=>{
+      state.selectedAccountIds=new Set(noLogin.map(a=>a.id));
       renderAccounts();
     };
     $('accountSearch').disabled=busy;
