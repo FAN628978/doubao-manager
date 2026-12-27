@@ -1,0 +1,76 @@
+import asyncio
+
+import app as application
+
+
+def test_warm_up_account_sends_one_prompt_and_closes_temporary_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(application, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(application, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(application, "DB_PATH", tmp_path / "accounts.sqlite3")
+    monkeypatch.setattr(application, "open_contexts", {})
+    monkeypatch.setattr(application, "context_locks", {})
+    monkeypatch.setattr(application.app.state, "video_pending", {})
+    application.init_db()
+    with application.db() as conn:
+        conn.execute(
+            "INSERT INTO accounts(id,name,profile_dir,created_at) VALUES(?,?,?,?)",
+            ("acc_warm", "养号测试", "data/profiles/acc_warm", application.now_iso()),
+        )
+
+    sent = []
+
+    class FakeLocator:
+        async def count(self):
+            return 0
+
+    class FakePage:
+        async def goto(self, *_args, **_kwargs):
+            return None
+
+        def locator(self, _selector):
+            return FakeLocator()
+
+        async def wait_for_timeout(self, _milliseconds):
+            return None
+
+        async def close(self):
+            self.closed = True
+
+    class FakeContext:
+        def __init__(self):
+            self.page = FakePage()
+            self.closed = False
+
+        async def new_page(self):
+            return self.page
+
+        async def close(self):
+            self.closed = True
+
+    context = FakeContext()
+
+    async def open_browser(account_id, *, focus_existing=True):
+        assert account_id == "acc_warm"
+        assert focus_existing is False
+        application.open_contexts[account_id] = context
+        return context
+
+    async def send_text(_page, prompt):
+        sent.append(prompt)
+
+    monkeypatch.setattr(application, "open_account_browser", open_browser)
+    monkeypatch.setattr(application, "send_composer_text", send_text)
+    asyncio.run(
+        application.update_account_warmup_settings(
+            application.AccountWarmupSettings(text="自定义养号对话\n第二条对话")
+        )
+    )
+    monkeypatch.setattr(application.random, "choice", lambda prompts: prompts[0])
+
+    result = asyncio.run(application.warm_up_account("acc_warm"))
+
+    assert result["ok"] is True
+    assert sent == ["自定义养号对话"]
+    assert context.page.closed is True
+    assert context.closed is True
+    assert "acc_warm" not in application.open_contexts

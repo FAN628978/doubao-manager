@@ -273,6 +273,7 @@ Host lzg
 | GET | `/api/accounts/suggested-name` | 返回下一个默认账号名 |
 | PATCH | `/api/accounts/{id}` | 设置账号名称、跟随豆包用户名 |
 | POST | `/api/accounts/{id}/read-login-methods` | 从豆包账号管理读取并保存绑定方式与页面显示的内容 |
+| POST | `/api/accounts/{id}/warm-up` | 在该账号会话中发送一条随机普通对话，用于养号 |
 | POST | `/api/accounts/{id}/open` | 打开对应账号的独立 Chrome |
 | POST | `/api/accounts/{id}/pause` | 暂停账号用于新任务（不打断已运行任务） |
 | POST | `/api/accounts/{id}/resume` | 恢复账号用于新任务 |
@@ -296,6 +297,7 @@ Host lzg
 | GET/PUT | `/api/settings/video-submit-mode` | 查询或设置进入调度后是否自动执行（`auto` / `manual`） |
 | GET/PUT | `/api/settings/video-models` | 查询或设置所有账号统一使用的视频模型（`model`） |
 | GET/PUT | `/api/settings/account-switch` | 查询或设置豆包回复、今日额度和近 7 天额度识别正则，以及单任务自动换号次数上限 |
+| GET/PUT | `/api/settings/account-warmup` | 查询或设置批量养号使用的普通对话列表，每行一条 |
 | GET/POST/PUT/DELETE | `/api/v1/videos/confirmation-presets` | 查询、新增、编辑或删除确认语预设；默认预设可编辑但不可删除，自动执行遇到确认步骤时实时使用该默认预设 |
 | POST | `/api/v1/videos/generations/{id}/send-confirmation?confirm_send=true` | 从请求体选择 `preset_id`，随时向任务已记录的豆包会话页发送该确认语；重复发送可能再次触发生成或消耗额度 |
 | POST | `/api/v1/videos/generations/{id}/download-result?confirm_review=true` | 兼容旧调用；内部使用统一召回流程 |

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -30,6 +31,7 @@ from doubao_manager.chrome_runtime import (
     set_doubao_zoom_preferences,
 )
 from doubao_manager.web.schema import read_browser_zoom_percent
+from doubao_manager.web.automation import send_composer_text
 
 from doubao_manager.windows_taskbar import (
     account_title_prefix,
@@ -65,7 +67,16 @@ playwright_runtime: Optional[Playwright] = None
 open_contexts: dict[str, BrowserContext] = {}
 context_locks: dict[str, asyncio.Lock] = {}
 accounts_being_read: set[str] = set()
+accounts_being_warmed: set[str] = set()
 logger = logging.getLogger(__name__)
+
+ACCOUNT_WARMUP_PROMPTS = (
+    "你好，请给我讲一个简短的冷笑话。",
+    "请推荐三本适合周末阅读的书。",
+    "帮我写一段鼓励自己的话。",
+    "用简单的话解释什么是人工智能。",
+    "请给我列出三个提高工作效率的小建议。",
+)
 
 
 def now_iso() -> str:
@@ -276,6 +287,10 @@ class AccountSettings(BaseModel):
     note: Optional[str] = Field(default=None, max_length=500)
 
 
+class AccountWarmupSettings(BaseModel):
+    text: str = Field(default="", max_length=10000)
+
+
 class JobCreate(BaseModel):
     project_id: str = Field(default="", max_length=120)
     episode_id: str = Field(default="", max_length=120)
@@ -402,6 +417,8 @@ def next_account_name(conn: sqlite3.Connection) -> str:
 
 def account_busy(account_id: str) -> bool:
     """True while a web generation worker for this account is still running."""
+    if account_id in accounts_being_warmed:
+        return True
     return any(not task.done()
                for job_id, task in getattr(app.state, "video_pending", {}).items()
                if get_job(job_id)["account_id"] == account_id)
@@ -842,6 +859,93 @@ async def read_account_login_methods(account_id: str):
         return await read_and_save_account_details(account_id)
     finally:
         accounts_being_read.discard(account_id)
+
+
+def _warmup_prompts() -> list[str]:
+    with db() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS local_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        row = conn.execute(
+            "SELECT value FROM local_settings WHERE key='account_warmup_prompts'"
+        ).fetchone()
+    prompts = [line.strip() for line in (row["value"] if row else "").splitlines() if line.strip()]
+    return prompts or list(ACCOUNT_WARMUP_PROMPTS)
+
+
+@app.get("/api/settings/account-warmup")
+async def get_account_warmup_settings():
+    prompts = _warmup_prompts()
+    return {"prompts": prompts, "text": "\n".join(prompts)}
+
+
+@app.put("/api/settings/account-warmup")
+async def update_account_warmup_settings(payload: AccountWarmupSettings):
+    prompts = [line.strip() for line in payload.text.splitlines() if line.strip()]
+    if len(prompts) > 50:
+        raise HTTPException(422, "养号对话最多设置 50 条。")
+    if any(len(prompt) > 500 for prompt in prompts):
+        raise HTTPException(422, "单条养号对话不能超过 500 个字符。")
+    with db() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS local_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO local_settings(key,value) VALUES('account_warmup_prompts',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("\n".join(prompts),),
+        )
+    selected = prompts or list(ACCOUNT_WARMUP_PROMPTS)
+    return {"prompts": selected, "text": "\n".join(selected), "customized": bool(prompts)}
+
+
+@app.post("/api/accounts/{account_id}/warm-up")
+async def warm_up_account(account_id: str):
+    """Send one harmless conversation in an account session for account warm-up."""
+    get_account(account_id)
+    if account_busy(account_id):
+        raise HTTPException(409, "该账号正在执行网页视频任务，请稍后再养号。")
+    if account_id in accounts_being_warmed:
+        raise HTTPException(409, "该账号正在养号，请稍后再试。")
+
+    accounts_being_warmed.add(account_id)
+    previous_context = open_contexts.get(account_id)
+    context = None
+    created_context = False
+    page = None
+    prompt = random.choice(_warmup_prompts())
+    try:
+        context = await open_account_browser(account_id, focus_existing=False)
+        created_context = context is not previous_context
+        page = await context.new_page()
+        await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
+        await page.wait_for_timeout(1000)
+        login = page.locator('[data-testid="to_login_button"]:visible')
+        if await login.count():
+            raise HTTPException(409, "请先在该账号的豆包窗口登录，再执行养号。")
+        await send_composer_text(page, prompt)
+        # Keep the tab alive briefly so the request is accepted and the assistant
+        # has a chance to start replying before the temporary tab is closed.
+        await page.wait_for_timeout(1500)
+        return {
+            "ok": True,
+            "account_id": account_id,
+            "prompt": prompt,
+            "message": "已发送一条养号对话。",
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("账号 %s 养号失败", account_id, exc_info=True)
+        raise HTTPException(409, f"养号失败：{str(exc)[:240]}") from exc
+    finally:
+        if page is not None:
+            with suppress(Exception):
+                await page.close()
+        if created_context and context is not None:
+            with suppress(Exception):
+                await close_account_browser_context(account_id)
+        accounts_being_warmed.discard(account_id)
 
 
 async def read_and_save_account_details(account_id: str):
