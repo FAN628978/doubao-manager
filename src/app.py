@@ -142,6 +142,7 @@ def init_db() -> None:
                 profile_dir TEXT NOT NULL,
                 login_methods TEXT,
                 doubao_id TEXT,
+                login_status TEXT NOT NULL DEFAULT 'unknown',
                 paused INTEGER NOT NULL DEFAULT 0,
                 paused_until TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
@@ -183,6 +184,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE accounts ADD COLUMN login_methods TEXT")
         if "doubao_id" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN doubao_id TEXT")
+        if "login_status" not in account_columns:
+            conn.execute("ALTER TABLE accounts ADD COLUMN login_status TEXT NOT NULL DEFAULT 'unknown'")
         if "paused" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
         if "paused_until" not in account_columns:
@@ -349,6 +352,7 @@ def account_row(row: sqlite3.Row) -> dict:
         "login_methods": [item["method"] for item in bindings] if bindings is not None else None,
         "login_bindings": bindings,
         "doubao_id": row["doubao_id"],
+        "login_status": row["login_status"] or "unknown",
         "paused": bool(row["paused"]),
         "paused_until": row["paused_until"] or "",
         "archived": bool(row["archived"]),
@@ -428,6 +432,11 @@ def account_busy(account_id: str) -> bool:
     return any(not task.done()
                for job_id, task in getattr(app.state, "video_pending", {}).items()
                if get_job(job_id)["account_id"] == account_id)
+
+
+def set_account_login_status(account_id: str, status: str) -> None:
+    with db() as conn:
+        conn.execute("UPDATE accounts SET login_status=? WHERE id=?", (status, account_id))
 
 
 def account_sequence(account_id: str) -> int:
@@ -990,7 +999,9 @@ async def warm_up_account(account_id: str):
         await page.wait_for_timeout(1000)
         login = page.locator('[data-testid="to_login_button"]:visible')
         if await login.count():
+            set_account_login_status(account_id, "logged_out")
             raise HTTPException(409, "请先在该账号的豆包窗口登录，再执行养号。")
+        set_account_login_status(account_id, "logged_in")
         baseline_count = await page.locator('[data-testid="receive_message"]').count()
         await _send_warmup_prompt(page, prompt)
         await _wait_for_warmup_reply(page, baseline_count)

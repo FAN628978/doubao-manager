@@ -591,7 +591,7 @@
     const duplicateIds=new Set(state.accounts.filter(a=>doubaoIdCounts.get(doubaoId(a))>1).map(a=>a.id));
     const matches={
       unread:a=>!doubaoId(a)||!Array.isArray(a.login_bindings)||a.login_bindings.some(b=>!b.value),
-      nologin:a=>!doubaoId(a),
+      nologin:a=>a.login_status==='logged_out'||(a.login_status!=='logged_in'&&!doubaoId(a)),
       duplicate:a=>duplicateIds.has(a.id),
       multi:a=>new Set(a.login_bindings?.map(b=>b.method)).size>=2,
       paused:a=>Boolean(a.paused),
@@ -618,7 +618,7 @@
       <td class="select-col"><input type="checkbox" class="account-check" value="${esc(a.id)}" aria-label="选择账号 ${esc(a.name)}" onchange="selectAccount(this)" ${state.selectedAccountIds.has(a.id)?'checked':''}></td>
       <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
       <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">豆包号重复</span>':''}</div><div class="cell-sub">豆包号 ${esc(a.doubao_id||'待读取')}</div>${a.note?`<div class="cell-sub">${esc(a.note)}</div>`:''}</div></div></td>
-      <td>${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" title="读取豆包号和绑定信息，同时开启图片和视频无水印并确认素材合规承诺" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
+      <td>${a.login_status==='logged_out'?'<span class="pill red">未登录</span>':a.login_status==='logged_in'?'<span class="pill green">已登录</span>':''}${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" title="读取豆包号和绑定信息，同时开启图片和视频无水印并确认素材合规承诺" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
       <td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td>
       <td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td>
       <td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td>

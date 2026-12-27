@@ -1,6 +1,7 @@
 import asyncio
 
 import app as application
+import pytest
 
 
 def test_warm_up_account_sends_one_prompt_and_closes_context_after_reply(tmp_path, monkeypatch):
@@ -75,6 +76,52 @@ def test_warm_up_account_sends_one_prompt_and_closes_context_after_reply(tmp_pat
 
     assert result["ok"] is True
     assert sent == ["自定义养号对话"]
+    assert application.account_row(application.get_account("acc_warm"))["login_status"] == "logged_in"
     assert not context.page.closed
     assert context.closed
     assert "acc_warm" not in application.open_contexts
+
+
+def test_warm_up_marks_account_logged_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(application, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(application, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(application, "DB_PATH", tmp_path / "accounts.sqlite3")
+    monkeypatch.setattr(application, "open_contexts", {})
+    monkeypatch.setattr(application, "context_locks", {})
+    monkeypatch.setattr(application.app.state, "video_pending", {})
+    application.init_db()
+    with application.db() as conn:
+        conn.execute(
+            "INSERT INTO accounts(id,name,profile_dir,created_at) VALUES(?,?,?,?)",
+            ("acc_logged_out", "未登录测试", "data/profiles/acc_logged_out", application.now_iso()),
+        )
+
+    class LoginLocator:
+        async def count(self):
+            return 1
+
+    class Page:
+        async def goto(self, *_args, **_kwargs):
+            return None
+
+        async def wait_for_timeout(self, _milliseconds):
+            return None
+
+        def locator(self, _selector):
+            return LoginLocator()
+
+    class Context:
+        async def new_page(self):
+            return Page()
+
+    async def open_browser(account_id, *, focus_existing=True):
+        assert account_id == "acc_logged_out"
+        assert focus_existing is False
+        return Context()
+
+    monkeypatch.setattr(application, "open_account_browser", open_browser)
+
+    with pytest.raises(application.HTTPException, match="请先在该账号的豆包窗口登录"):
+        asyncio.run(application.warm_up_account("acc_logged_out"))
+
+    assert application.account_row(application.get_account("acc_logged_out"))["login_status"] == "logged_out"
