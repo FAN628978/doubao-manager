@@ -8,10 +8,40 @@ from playwright.async_api import Error as BrowserError, Page, TimeoutError as Br
 
 
 LOGIN_METHODS = ("手机号", "抖音", "Apple ID")
+LOGIN_BUTTON_SELECTOR = '[data-testid="to_login_button"]:visible'
+SIGNED_IN_SELECTOR = (
+    'button[data-testid="chat_header_avatar_button"]:visible, '
+    'button:visible:has([data-testid="chat_header_avatar_button"]), '
+    '[aria-haspopup="menu"]:visible:has([data-testid="chat_header_avatar_button"]), '
+    '[data-testid="sidebar_footer_setting_entry"]:visible, '
+    '[data-testid="chat_header_setting_button"]:visible'
+)
+VISITOR_ACCOUNT_SCRIPT = (
+    "() => window._ROUTER_DATA?.loaderData?.chat_layout?.chat_layout"
+    "?.accountInfo?.data?.is_visitor_account === true"
+)
 
 
 class LoginRequired(Exception):
     pass
+
+
+async def detect_login_state(page: Page, *, timeout_ms: int = 12000) -> str:
+    """Return logged_in, logged_out, or unknown from explicit page evidence."""
+    login = page.locator(LOGIN_BUTTON_SELECTOR)
+    signed_in = page.locator(SIGNED_IN_SELECTOR)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(1, timeout_ms) / 1000
+    while True:
+        if await page.evaluate(VISITOR_ACCOUNT_SCRIPT):
+            return "logged_out"
+        if await login.count():
+            return "logged_out"
+        if await signed_in.count():
+            return "logged_in"
+        if loop.time() >= deadline:
+            return "unknown"
+        await page.wait_for_timeout(250)
 
 
 async def configure_creation_output(page: Page) -> None:
@@ -79,13 +109,11 @@ async def read_account_details(page: Page) -> tuple[str | None, list[dict[str, s
     avatar = page.locator('button[data-testid="chat_header_avatar_button"]:visible, '
                           'button:visible:has([data-testid="chat_header_avatar_button"]), '
                           '[aria-haspopup="menu"]:visible:has([data-testid="chat_header_avatar_button"])').first
-    login = page.locator('[data-testid="to_login_button"]:visible')
-    if await page.evaluate("() => window._ROUTER_DATA?.loaderData?.chat_layout?.chat_layout"
-                           "?.accountInfo?.data?.is_visitor_account === true"):
+    login_state = await detect_login_state(page)
+    if login_state == "logged_out":
         raise LoginRequired
-    await settings.or_(avatar).or_(login).first.wait_for()
-    if await login.count():
-        raise LoginRequired
+    if login_state != "logged_in":
+        raise BrowserError("无法确认豆包登录状态")
     if not await settings.count():
         await avatar.click()
     await settings.first.click()

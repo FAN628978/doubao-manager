@@ -31,7 +31,12 @@ from playwright.async_api import (
 from doubao_manager.account_names import read_doubao_account_name
 from doubao_manager.hub_control import HubControl
 from doubao_manager.hub_agent import manager_url
-from doubao_manager.login_methods import LoginRequired, configure_creation_output, read_account_details
+from doubao_manager.login_methods import (
+    LoginRequired,
+    configure_creation_output,
+    detect_login_state,
+    read_account_details,
+)
 from doubao_manager.chrome_runtime import (
     extension_launch_args,
     resolve_project_chrome,
@@ -1019,6 +1024,7 @@ async def warm_up_account(account_id: str):
         raise HTTPException(409, "该账号正在养号，请稍后再试。")
 
     accounts_being_warmed.add(account_id)
+    set_account_login_status(account_id, "unknown")
     reserved_window = False
     context = None
     page = None
@@ -1034,12 +1040,14 @@ async def warm_up_account(account_id: str):
         context = await open_account_browser(account_id, focus_existing=False)
         page = await context.new_page()
         await page.goto(DOUBAO_URL, wait_until="domcontentloaded", timeout=45000)
-        await page.wait_for_timeout(1000)
-        login = page.locator('[data-testid="to_login_button"]:visible')
-        if await login.count():
+        login_state = await detect_login_state(page)
+        if login_state == "logged_out":
             set_account_login_status(account_id, "logged_out")
             raise HTTPException(409, "请先在该账号的豆包窗口登录，再执行养号。")
-        set_account_login_status(account_id, "logged_in")
+        if login_state != "logged_in":
+            set_account_login_status(account_id, "unknown")
+            raise HTTPException(409, "无法确认该账号的登录状态，请打开豆包页面确认后重试。")
+        set_account_login_status(account_id, login_state)
         baseline_count = await page.locator('[data-testid="receive_message"]').count()
         await _send_warmup_prompt(page, prompt)
         await _wait_for_warmup_reply(page, baseline_count)

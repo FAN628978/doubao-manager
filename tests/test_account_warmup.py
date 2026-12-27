@@ -21,15 +21,24 @@ def test_warm_up_account_sends_one_prompt_and_closes_context_after_reply(tmp_pat
     sent = []
 
     class FakeLocator:
+        def __init__(self, count=0):
+            self._count = count
+
         async def count(self):
-            return 0
+            return self._count
 
     class FakePage:
+        def __init__(self):
+            self.closed = False
+
         async def goto(self, *_args, **_kwargs):
             return None
 
-        def locator(self, _selector):
-            return FakeLocator()
+        async def evaluate(self, _script):
+            return False
+
+        def locator(self, selector):
+            return FakeLocator(1 if "chat_header_avatar_button" in selector else 0)
 
         async def wait_for_timeout(self, _milliseconds):
             return None
@@ -88,7 +97,7 @@ def test_warm_up_marks_account_logged_out(tmp_path, monkeypatch):
     monkeypatch.setattr(application, "DB_PATH", tmp_path / "accounts.sqlite3")
     monkeypatch.setattr(application, "open_contexts", {})
     monkeypatch.setattr(application, "context_locks", {})
-    monkeypatch.setattr(application.app.state, "video_pending", {})
+    monkeypatch.setattr(application.app.state, "video_pending", {}, raising=False)
     application.init_db()
     with application.db() as conn:
         conn.execute(
@@ -103,6 +112,9 @@ def test_warm_up_marks_account_logged_out(tmp_path, monkeypatch):
     class Page:
         async def goto(self, *_args, **_kwargs):
             return None
+
+        async def evaluate(self, _script):
+            return False
 
         async def wait_for_timeout(self, _milliseconds):
             return None
@@ -125,3 +137,24 @@ def test_warm_up_marks_account_logged_out(tmp_path, monkeypatch):
         asyncio.run(application.warm_up_account("acc_logged_out"))
 
     assert application.account_row(application.get_account("acc_logged_out"))["login_status"] == "logged_out"
+
+
+def test_login_state_without_positive_evidence_is_unknown():
+    class Locator:
+        async def count(self):
+            return 0
+
+    class Page:
+        def locator(self, _selector):
+            return Locator()
+
+        async def evaluate(self, _script):
+            return False
+
+        async def wait_for_timeout(self, _milliseconds):
+            return None
+
+    async def run():
+        return await application.detect_login_state(Page(), timeout_ms=1)
+
+    assert asyncio.run(run()) == "unknown"
