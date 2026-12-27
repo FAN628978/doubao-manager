@@ -44,10 +44,15 @@
     shadow.appendChild(root);
     const autoAcceptToggle = root.querySelector('[data-role="auto-accept"]');
     let autoAcceptBusy = false;
-    const runtimeMessage = message => new Promise(resolve => {
-      chrome.runtime.sendMessage(message, response => resolve(
-        chrome.runtime.lastError ? {ok: false, error: chrome.runtime.lastError.message} : response
-      ));
+    const runtimeMessage = (message, retries = 2) => new Promise(resolve => {
+      chrome.runtime.sendMessage(message, response => {
+        const error = chrome.runtime.lastError?.message;
+        if (error && retries > 0) {
+          setTimeout(() => runtimeMessage(message, retries - 1).then(resolve), 150);
+          return;
+        }
+        resolve(error ? {ok: false, error} : response);
+      });
     });
     async function loadAutoAccept() {
       if (autoAcceptBusy) return;

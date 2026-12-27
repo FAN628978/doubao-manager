@@ -1,5 +1,8 @@
 import {localApi, updateSettings} from "./api.js";
 
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
+
 const isZoomPercent = value => Number.isInteger(value) && value >= 25 && value <= 500;
 
 const taskActions = {
@@ -89,7 +92,10 @@ const handlers = {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const handler = handlers[message?.type];
-  if (!handler) return false;
+  if (!handler) {
+    sendResponse({ok: false, error: `扩展不支持消息：${message?.type || "空"}`});
+    return false;
+  }
   Promise.resolve(handler(message, sender))
     .then(data => sendResponse({ok: true, data}))
     .catch(error => sendResponse({ok: false, error: error.message || String(error)}));
