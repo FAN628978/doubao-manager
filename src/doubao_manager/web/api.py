@@ -76,6 +76,7 @@ from .models import (
 )
 from .quota import (
     account_value,
+    account_daily_limit,
     local_day,
     quota_exhausted_setting_key,
     quota_held_today,
@@ -2729,7 +2730,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             reserved_after_current_task = max(0, reserved - current_hold)
             adjusted_consumed = max(
                 consumed,
-                DAILY_VIDEO_SECONDS - reserved_after_current_task - target_remaining,
+                account_daily_limit(c, account_id) - reserved_after_current_task - target_remaining,
             )
             c.execute(
                 "INSERT INTO account_quota(account_id,day,reserved_seconds,consumed_seconds) "

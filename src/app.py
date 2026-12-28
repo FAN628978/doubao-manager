@@ -43,7 +43,7 @@ from doubao_manager.chrome_runtime import (
     set_doubao_zoom_preferences,
 )
 from doubao_manager.web.schema import read_browser_zoom_percent
-from doubao_manager.web.config import EDITOR_SELECTORS, SUBMIT_SELECTORS
+from doubao_manager.web.config import DAILY_VIDEO_SECONDS, EDITOR_SELECTORS, SUBMIT_SELECTORS
 
 from doubao_manager.windows_taskbar import (
     account_title_prefix,
@@ -148,6 +148,7 @@ def init_db() -> None:
                 name TEXT NOT NULL,
                 follow_doubao_name INTEGER NOT NULL DEFAULT 1,
                 note TEXT NOT NULL DEFAULT '',
+                daily_quota_seconds INTEGER NOT NULL DEFAULT 30,
                 profile_dir TEXT NOT NULL,
                 login_methods TEXT,
                 doubao_id TEXT,
@@ -189,6 +190,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE accounts ADD COLUMN follow_doubao_name INTEGER NOT NULL DEFAULT 1")
         if "note" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        if "daily_quota_seconds" not in account_columns:
+            conn.execute("ALTER TABLE accounts ADD COLUMN daily_quota_seconds INTEGER NOT NULL DEFAULT 30")
         if "login_methods" not in account_columns:
             conn.execute("ALTER TABLE accounts ADD COLUMN login_methods TEXT")
         if "doubao_id" not in account_columns:
@@ -297,12 +300,14 @@ class AccountCreate(BaseModel):
     name: Optional[str] = Field(default=None, max_length=80)
     follow_doubao_name: bool = True
     note: str = Field(default="", max_length=500)
+    daily_quota_seconds: int = Field(default=DAILY_VIDEO_SECONDS, ge=0)
 
 
 class AccountSettings(BaseModel):
     name: Optional[str] = Field(default=None, max_length=80)
     follow_doubao_name: Optional[bool] = None
     note: Optional[str] = Field(default=None, max_length=500)
+    daily_quota_seconds: Optional[int] = Field(default=None, ge=0)
 
 
 class AccountWarmupSettings(BaseModel):
@@ -358,6 +363,7 @@ def account_row(row: sqlite3.Row) -> dict:
         "name": row["name"],
         "follow_doubao_name": bool(row["follow_doubao_name"]),
         "note": row["note"],
+        "daily_quota_seconds": int(row["daily_quota_seconds"] or 0),
         "login_methods": [item["method"] for item in bindings] if bindings is not None else None,
         "login_bindings": bindings,
         "doubao_id": row["doubao_id"],
@@ -874,8 +880,8 @@ async def create_account(payload: AccountCreate):
         # A missing, null or blank name falls back to the doubao0N sequence.
         name = (payload.name or "").strip() or next_account_name(conn)
         conn.execute(
-            "INSERT INTO accounts(id, name, follow_doubao_name, note, profile_dir, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (account_id, name, int(payload.follow_doubao_name), payload.note.strip(), stored_profile_dir, now_iso()),
+            "INSERT INTO accounts(id, name, follow_doubao_name, note, daily_quota_seconds, profile_dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (account_id, name, int(payload.follow_doubao_name), payload.note.strip(), payload.daily_quota_seconds, stored_profile_dir, now_iso()),
         )
         row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -892,6 +898,11 @@ async def update_account_settings(account_id: str, payload: AccountSettings):
             conn.execute("UPDATE accounts SET name=? WHERE id=? AND follow_doubao_name=0", (payload.name.strip(), account_id))
         if payload.note is not None:
             conn.execute("UPDATE accounts SET note=? WHERE id=?", (payload.note.strip(), account_id))
+        if payload.daily_quota_seconds is not None:
+            conn.execute(
+                "UPDATE accounts SET daily_quota_seconds=? WHERE id=?",
+                (payload.daily_quota_seconds, account_id),
+            )
     context = open_contexts.get(account_id)
     if context is not None:
         await sync_account_name(account_id, context)

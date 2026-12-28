@@ -55,6 +55,22 @@ def manually_exhausted(c: sqlite3.Connection, account_id: str, day: str | None =
     return bool(row) and str(row["value"]).strip().lower() in ("1", "true", "yes", "on")
 
 
+def account_daily_limit(c: sqlite3.Connection, account_id: str) -> int:
+    """Return the configured daily quota for one account."""
+    try:
+        row = c.execute(
+            "SELECT daily_quota_seconds FROM accounts WHERE id=?", (account_id,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is None or row["daily_quota_seconds"] is None:
+        return DAILY_VIDEO_SECONDS
+    try:
+        return max(0, int(row["daily_quota_seconds"]))
+    except (TypeError, ValueError):
+        return DAILY_VIDEO_SECONDS
+
+
 def quota_summary(c: sqlite3.Connection, account_id: str, day: str | None = None) -> dict:
     """读取某账号某天的额度记录：已消耗 / 排队占用 / 剩余 / 上限。"""
     day = day or local_day()
@@ -68,6 +84,7 @@ def quota_summary(c: sqlite3.Connection, account_id: str, day: str | None = None
     reserved = row["reserved_seconds"] if row else 0
     consumed = row["consumed_seconds"] if row else 0
     exhausted = manually_exhausted(c, account_id, day)
+    daily_limit = account_daily_limit(c, account_id)
     unknown = 0
     if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='video_web_jobs'").fetchone():
         unknown_row = c.execute(
@@ -77,13 +94,13 @@ def quota_summary(c: sqlite3.Connection, account_id: str, day: str | None = None
             (account_id, day)).fetchone()
         unknown = int(unknown_row["seconds"] or 0) if unknown_row else 0
     return {"account_id": account_id, "day": day,
-            "daily_limit_seconds": DAILY_VIDEO_SECONDS,
+            "daily_limit_seconds": daily_limit,
             "consumed_seconds": consumed,
             "reserved_seconds": reserved,
             "unknown_seconds": unknown,
             "queued_reserved_seconds": max(0, reserved - unknown),
             "manually_exhausted": exhausted,
-            "remaining_seconds": 0 if exhausted else max(0, DAILY_VIDEO_SECONDS - consumed - reserved)}
+            "remaining_seconds": 0 if exhausted else max(0, daily_limit - consumed - reserved)}
 
 
 def reserve_quota(c: sqlite3.Connection, account_id: str, seconds: int, day: str | None = None) -> None:
