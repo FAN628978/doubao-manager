@@ -193,6 +193,11 @@
           <small>匹配豆包最后一条助手回复时触发换号，按不区分大小写的正则表达式匹配。</small>
         </div>
         <div class="setting-card setting-card-full">
+          <div class="setting-card-title"><label>自定义正则动作</label><button type="button" class="text-link" onclick="addAccountSwitchRule()">＋增加正则表达式</button></div>
+          <div id="accountSwitchRulesSetting" class="regex-rules-list"></div>
+          <small>匹配提交后豆包助手的新回复。每条规则可以按顺序增加多个操作步骤，每个暂停步骤单独设置时长。暂停期间会在账号管理显示倒计时。</small>
+        </div>
+        <div class="setting-card setting-card-full">
           <div class="setting-card-title"><label for="dailyQuotaDetectionPatternSetting">今日视频免费额度识别条件</label></div>
           <textarea id="dailyQuotaDetectionPatternSetting" rows="2" maxlength="2000" placeholder="输入正则表达式"></textarea>
           <small>匹配今日免费额度用完的提示时自动换号并重新执行。</small>

@@ -29,6 +29,7 @@ from ..hub_control import allow_auto_return, authorized_callback_url, inherit_ca
 from .automation import *
 from .config import (
     ACTIVE,
+    ACCOUNT_SWITCH_RULE_MATCHED,
     CHAT_PAGE_URL,
     DAILY_QUOTA_EXHAUSTED,
     DAILY_VIDEO_SECONDS,
@@ -54,6 +55,7 @@ from .models import (
     AutoDispatchIntervalSetting,
     AutoDispatchSetting,
     AccountSwitchSetting,
+    AccountSwitchRule,
     BrowserZoomSetting,
     ConfirmationPresetInput,
     ConfirmationReplySetting,
@@ -790,7 +792,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             rows = c.execute(
                 "SELECT key,value FROM local_settings WHERE key IN "
                 "('account_switch_detection_pattern','account_switch_max_switches',"
-                "'daily_quota_detection_pattern','rolling_quota_detection_pattern')"
+                "'daily_quota_detection_pattern','rolling_quota_detection_pattern',"
+                "'account_switch_rules')"
             ).fetchall()
         values = {row["key"]: row["value"] for row in rows}
         try:
@@ -804,6 +807,18 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             except re.error:
                 return default
             return pattern
+
+        rules = []
+        try:
+            raw_rules = json.loads(values.get("account_switch_rules", "[]"))
+            if isinstance(raw_rules, list):
+                for raw in raw_rules[:50]:
+                    try:
+                        rules.append(AccountSwitchRule.model_validate(raw).model_dump())
+                    except ValidationError:
+                        continue
+        except (TypeError, ValueError, json.JSONDecodeError):
+            rules = []
 
         return {
             "detection_pattern": valid_pattern(
@@ -819,6 +834,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 values.get("rolling_quota_detection_pattern"),
                 DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN,
             ),
+            "rules": rules,
+            # Keep a descriptive alias for clients that call these regex actions
+            # "regex rules" instead of account-switch rules.
+            "regex_rules": rules,
         }
 
     @app.get("/api/settings/video-submit-mode", tags=["Local Settings"])
@@ -1075,9 +1094,39 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     ("account_switch_max_switches", str(payload.max_switches)),
                     ("daily_quota_detection_pattern", payload.daily_quota_detection_pattern),
                     ("rolling_quota_detection_pattern", payload.rolling_quota_detection_pattern),
+                    ("account_switch_rules", json.dumps(
+                        [rule.model_dump() for rule in payload.rules],
+                        ensure_ascii=False,
+                    )),
                 ],
             )
         return account_switch_settings()
+
+    @app.get("/api/settings/account-switch-rules", tags=["Local Settings"])
+    async def get_account_switch_rules():
+        ensure_schema()
+        return {"rules": account_switch_settings()["rules"]}
+
+    @app.put("/api/settings/account-switch-rules", tags=["Local Settings"])
+    async def update_account_switch_rules(payload: list[AccountSwitchRule] | dict):
+        ensure_schema()
+        if isinstance(payload, dict):
+            raw_rules = payload.get("rules", payload.get("regex_rules", []))
+            try:
+                rules = [AccountSwitchRule.model_validate(item) for item in raw_rules]
+            except (TypeError, ValidationError) as exc:
+                raise HTTPException(422, "正则动作规则格式无效") from exc
+        else:
+            rules = payload
+        if len(rules) > 50:
+            raise HTTPException(422, "最多只能设置 50 条正则动作规则")
+        with db() as c:
+            c.execute(
+                "INSERT INTO local_settings(key,value) VALUES('account_switch_rules',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps([rule.model_dump() for rule in rules], ensure_ascii=False),),
+            )
+        return {"rules": account_switch_settings()["rules"]}
 
     def fingerprint(req):
         # Display naming is metadata, not generation input; changing it must not break
@@ -1507,6 +1556,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
         ctx = None
         worker_error_code = ""
         worker_pause_until = ""
+        worker_rule_action = ""
+        worker_rule_pause_seconds = 0
         try:
             async with browser_slot(jobid, queued_worker=True):
                 with db() as c:
@@ -1679,6 +1730,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                     req._account_switch_detection_pattern = switch_settings["detection_pattern"]
                     req._daily_quota_detection_pattern = switch_settings["daily_quota_detection_pattern"]
                     req._rolling_quota_detection_pattern = switch_settings["rolling_quota_detection_pattern"]
+                    req._account_switch_rules = switch_settings.get("rules", [])
                     result = await perform(
                         ctx, req, assets, target, status, page_url, binding,
                         on_manual_ready=manual_ready,
@@ -1710,6 +1762,8 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             emit(jobid, "needs_review", e.message, code=e.code)
             worker_error_code = e.code
             worker_pause_until = getattr(e, "pause_until", "") or ""
+            worker_rule_action = getattr(e, "action", "") or ""
+            worker_rule_pause_seconds = getattr(e, "pause_seconds", 0) or 0
         except Exception as e:
             emit(jobid, "needs_review", str(e)[:350], code="WORKER_EXCEPTION")
             worker_error_code = "WORKER_EXCEPTION"
@@ -1731,6 +1785,18 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 await retry_after_daily_video_quota(jobid, req.account_id)
             elif worker_error_code == ROLLING_QUOTA_EXHAUSTED and not recovering_download:
                 pause_account_until(req.account_id or "", worker_pause_until, jobid)
+            elif (
+                worker_error_code == ACCOUNT_SWITCH_RULE_MATCHED
+                and not recovering_download
+            ):
+                if worker_rule_pause_seconds:
+                    pause_account_for_seconds(
+                        req.account_id or "", worker_rule_pause_seconds, jobid
+                    )
+                if worker_rule_action in ("switch", "pause_then_switch"):
+                    await auto_switch_after_exception(
+                        jobid, req.account_id or "", worker_error_code
+                    )
             elif (
                 worker_error_code
                 and not recovering_download
@@ -1908,8 +1974,13 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             return account_id
         return account_value(row, "name", "") or account_id
 
-    def pause_account_until(account_id: str, pause_until: str, jobid: str = "") -> bool:
-        """Pause an account for a rolling quota window and persist its expiry."""
+    def pause_account_until(
+        account_id: str,
+        pause_until: str,
+        jobid: str = "",
+        reason: str = "",
+    ) -> bool:
+        """Pause an account until an explicit expiry and persist its countdown."""
         if not account_id or not pause_until:
             return False
         try:
@@ -1920,7 +1991,7 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
             return False
         if expires <= datetime.now(timezone.utc).astimezone(expires.tzinfo):
             return False
-        message = (
+        message = reason or (
             f"账号 {account_label(account_id)} 近 7 天免费额度已用完，"
             f"暂停使用至 {pause_until}，到期后自动恢复"
         )
@@ -1939,6 +2010,43 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                         (jobid, row["status"], message, ts()),
                     )
         return True
+
+    def pause_account_for_seconds(account_id: str, seconds: int, jobid: str = "") -> bool:
+        """Pause an account for a configured rule window and expose its expiry."""
+        try:
+            duration = max(0, int(seconds or 0))
+        except (TypeError, ValueError):
+            return False
+        if duration <= 0:
+            return False
+        expires = datetime.now(timezone.utc).astimezone() + timedelta(seconds=duration)
+        expires_text = expires.isoformat(timespec="seconds")
+        return pause_account_until(
+            account_id,
+            expires_text,
+            jobid,
+            reason=(
+                f"账号 {account_label(account_id)} 匹配正则动作，暂停使用 {duration} 秒，"
+                f"至 {expires_text} 后自动恢复"
+            ),
+        )
+
+    def pause_account_until_today_end(account_id: str, jobid: str = "") -> bool:
+        """Pause a daily-quota account until the next local calendar day."""
+        now = datetime.now().astimezone()
+        tomorrow = (now + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        expires_text = tomorrow.isoformat(timespec="seconds")
+        return pause_account_until(
+            account_id,
+            expires_text,
+            jobid,
+            reason=(
+                f"账号 {account_label(account_id)} 今日视频生成免费额度已用完，"
+                f"暂停使用至 {expires_text}，到期后自动恢复"
+            ),
+        )
 
     def release_job_quota_hold(jobid: str) -> None:
         """Give back a reservation held by a job that never started executing."""
@@ -3002,9 +3110,10 @@ def mount_video_api(app, *, db, get_account, get_job, browser, base_dir, downloa
                 and not item["web"]["operator_takeover"]
             ):
                 try:
+                    clear_job_account_quota(jobid, clear_exhausted_mark=False)
+                    pause_account_until_today_end(account_id, jobid)
                     if not claim_auto_switch(jobid, DAILY_QUOTA_EXHAUSTED):
                         return
-                    clear_job_account_quota(jobid, clear_exhausted_mark=False)
                     async with dispatch_and_refresh_timer():
                         await restart_with_new_account(jobid, account_id)
                 except Exception as exc:

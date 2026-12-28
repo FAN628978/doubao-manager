@@ -209,6 +209,8 @@
     if(!Number.isFinite(state.accountSwitchMaxSwitches))state.accountSwitchMaxSwitches=1;
     state.dailyQuotaDetectionPattern=accountSwitchSettings.daily_quota_detection_pattern||'';
     state.rollingQuotaDetectionPattern=accountSwitchSettings.rolling_quota_detection_pattern||'';
+    state.accountSwitchRules=Array.isArray(accountSwitchSettings.rules)
+      ? accountSwitchSettings.rules.map(rule=>({...rule})) : [];
     state.confirmationPresetId=confirmationReplySettings.preset_id||'preset_default';
     const existing=new Set(jobs.map(j=>j.id));
     state.selectedJobIds=new Set([...state.selectedJobIds].filter(id=>existing.has(id)));
@@ -289,6 +291,7 @@
     $('accountSwitchMaxSetting').value=String(state.accountSwitchMaxSwitches);
     $('dailyQuotaDetectionPatternSetting').value=state.dailyQuotaDetectionPattern;
     $('rollingQuotaDetectionPatternSetting').value=state.rollingQuotaDetectionPattern;
+    renderAccountSwitchRules();
     try{
       await loadConfirmationPresets();
       renderAutoConfirmationReplySetting();
@@ -299,6 +302,58 @@
     openModal('submitModeModal');
     renderGlobalCountdown();
     syncGlobalTimerForm();
+  }
+  function renderAccountSwitchRules(){
+    const root=$('accountSwitchRulesSetting');
+    if(!root)return;
+    const rules=Array.isArray(state.accountSwitchRules)?state.accountSwitchRules:[];
+    root.innerHTML=rules.length?rules.map((rule,index)=>`<div class="regex-rule" data-rule-index="${index}">
+      <textarea class="regex-rule-pattern" rows="2" maxlength="2000" placeholder="输入正则表达式">${esc(rule.pattern||'')}</textarea>
+      <div class="regex-rule-steps">${accountSwitchRuleSteps(rule).map((step,stepIndex)=>`<div class="regex-rule-step" data-step-index="${stepIndex}">
+        <span class="regex-step-index">步骤 ${stepIndex+1}</span><select class="regex-rule-step-operation" aria-label="第 ${stepIndex+1} 步操作">
+          <option value="pause" ${step.operation==='pause'?'selected':''}>暂停账号</option>
+          <option value="switch" ${step.operation==='switch'?'selected':''}>换号执行</option>
+        </select><input class="regex-rule-step-pause" type="number" min="0" max="2592000" step="1" value="${Number(step.pause_seconds)||0}" aria-label="第 ${stepIndex+1} 步暂停秒数"><span>秒</span>
+        <button type="button" class="text-link danger-link" onclick="removeAccountSwitchRuleStep(${index},${stepIndex})">删除步骤</button></div>`).join('')}</div>
+      <div class="regex-rule-footer"><button type="button" class="text-link" onclick="addAccountSwitchRuleStep(${index})">＋增加操作步骤</button><button type="button" class="text-link danger-link" onclick="removeAccountSwitchRule(${index})">删除规则</button></div>
+    </div>`).join(''):'<div class="empty-rule">还没有自定义规则，匹配后将按下方操作执行。</div>';
+  }
+  function accountSwitchRuleSteps(rule){
+    if(Array.isArray(rule?.steps)&&rule.steps.length)return rule.steps.map(step=>({operation:step.operation||step.action||'switch',pause_seconds:Number(step.pause_seconds)||0}));
+    const action=rule?.action||'pause_then_switch',pause=Number(rule?.pause_seconds)||60;
+    return action==='switch'?[{operation:'switch',pause_seconds:0}]:action==='pause'?[{operation:'pause',pause_seconds:pause}]:[{operation:'pause',pause_seconds:pause},{operation:'switch',pause_seconds:0}];
+  }
+  function addAccountSwitchRule(){
+    if(!Array.isArray(state.accountSwitchRules))state.accountSwitchRules=[];
+    if(state.accountSwitchRules.length>=50){toast('最多只能添加 50 条正则动作规则。',true);return;}
+    state.accountSwitchRules.push({pattern:'',steps:[{operation:'pause',pause_seconds:60},{operation:'switch',pause_seconds:0}]});
+    renderAccountSwitchRules();
+  }
+  function removeAccountSwitchRule(index){state.accountSwitchRules.splice(index,1);renderAccountSwitchRules()}
+  function addAccountSwitchRuleStep(index){
+    const rule=state.accountSwitchRules[index];
+    if(!rule)return;
+    rule.steps=accountSwitchRuleSteps(rule);
+    if(rule.steps.length>=20){toast('每条规则最多只能设置 20 个操作步骤。',true);return;}
+    rule.steps.push({operation:'switch',pause_seconds:0});
+    renderAccountSwitchRules();
+  }
+  function removeAccountSwitchRuleStep(index,stepIndex){
+    const rule=state.accountSwitchRules[index];
+    if(!rule)return;
+    rule.steps=accountSwitchRuleSteps(rule);
+    if(rule.steps.length<=1){toast('每条规则至少保留一个操作步骤。',true);return;}
+    rule.steps.splice(stepIndex,1);
+    renderAccountSwitchRules();
+  }
+  function readAccountSwitchRules(){
+    return [...document.querySelectorAll('#accountSwitchRulesSetting .regex-rule')].map(row=>({
+      pattern:row.querySelector('.regex-rule-pattern')?.value.trim()||'',
+      steps:[...row.querySelectorAll('.regex-rule-step')].map(step=>({
+        operation:step.querySelector('.regex-rule-step-operation')?.value||'switch',
+        pause_seconds:Math.max(0,Math.trunc(Number(step.querySelector('.regex-rule-step-pause')?.value)||0))
+      }))
+    }));
   }
   function renderGlobalCountdown() {
     if (!$('submitModeModal').classList.contains('show')) return;
@@ -369,6 +424,7 @@
     const limit=Math.max(0,Math.trunc(Number($('processingLimitSetting').value)||0));
     const accountSwitchDetectionPattern=$('accountSwitchDetectionPatternSetting').value.trim();
     const accountSwitchMaxSwitches=Math.max(0,Math.trunc(Number($('accountSwitchMaxSetting').value)||0));
+    const accountSwitchRules=readAccountSwitchRules();
     const dailyQuotaDetectionPattern=$('dailyQuotaDetectionPatternSetting').value.trim();
     const rollingQuotaDetectionPattern=$('rollingQuotaDetectionPatternSetting').value.trim();
     const confirmationPresetId=$('autoConfirmationPresetSetting').value;
@@ -380,6 +436,14 @@
     try{new RegExp(accountSwitchDetectionPattern,'i')}catch{toast('豆包回复识别条件不是有效的正则表达式。',true);return;}
     try{new RegExp(dailyQuotaDetectionPattern,'i')}catch{toast('今日视频免费额度识别条件不是有效的正则表达式。',true);return;}
     try{new RegExp(rollingQuotaDetectionPattern,'i')}catch{toast('近 7 天视频免费额度识别条件不是有效的正则表达式。',true);return;}
+    for(const [index,rule] of accountSwitchRules.entries()){
+      if(!rule.pattern){toast(`第 ${index+1} 条正则动作规则不能为空。`,true);return;}
+      try{new RegExp(rule.pattern,'i')}catch{toast(`第 ${index+1} 条正则动作规则不是有效的正则表达式。`,true);return;}
+      if(!Array.isArray(rule.steps)||!rule.steps.length){toast(`第 ${index+1} 条规则至少需要一个操作步骤。`,true);return;}
+      for(const [stepIndex,step] of rule.steps.entries()){
+        if(step.operation==='pause'&&step.pause_seconds<=0){toast(`第 ${index+1} 条规则的第 ${stepIndex+1} 步需要设置大于 0 秒的暂停时长。`,true);return;}
+      }
+    }
     try{
       const [acceptanceResult,timerResult,scheduledDispatchResult,modeResult,modelResult,
         limitResult,accountSwitchResult,entryResult,zoomResult,themeResult,confirmationPresetResult,confirmationReplyResult]=await Promise.all([
@@ -391,7 +455,7 @@
         api('/api/settings/video-submit-mode',{method:'PUT',body:JSON.stringify({submit_mode:mode})}),
         api('/api/settings/video-models',{method:'PUT',body:JSON.stringify({model:videoModel})}),
         api('/api/settings/processing-limit',{method:'PUT',body:JSON.stringify({processing_limit:limit})}),
-        api('/api/settings/account-switch',{method:'PUT',body:JSON.stringify({detection_pattern:accountSwitchDetectionPattern,max_switches:accountSwitchMaxSwitches,daily_quota_detection_pattern:dailyQuotaDetectionPattern,rolling_quota_detection_pattern:rollingQuotaDetectionPattern})}),
+        api('/api/settings/account-switch',{method:'PUT',body:JSON.stringify({detection_pattern:accountSwitchDetectionPattern,max_switches:accountSwitchMaxSwitches,daily_quota_detection_pattern:dailyQuotaDetectionPattern,rolling_quota_detection_pattern:rollingQuotaDetectionPattern,rules:accountSwitchRules})}),
         api('/api/settings/video-submit-entry',{method:'PUT',body:JSON.stringify({submit_entry:videoSubmitEntry})}),
         zoomPercent===state.browserZoomAtOpen?null:api('/api/settings/browser-zoom',{
           method:'PUT',body:JSON.stringify({zoom_percent:zoomPercent})
@@ -421,6 +485,7 @@
       state.accountSwitchMaxSwitches=Number(accountSwitchResult.max_switches);
       state.dailyQuotaDetectionPattern=accountSwitchResult.daily_quota_detection_pattern;
       state.rollingQuotaDetectionPattern=accountSwitchResult.rolling_quota_detection_pattern;
+      state.accountSwitchRules=accountSwitchResult.rules||[];
       state.confirmationPresetId=confirmationReplyResult.preset_id;
       const updatedPreset=state.confirmationPresets.find(p=>p.id===confirmationPresetId);
       if(updatedPreset)updatedPreset.text=confirmationPresetResult.text;
@@ -560,6 +625,23 @@
     if(account.output_settings_applied===false)issues.push('未能完成图片、视频无水印或素材合规确认，请重试');
     return issues.length ? '绑定信息已更新，'+issues.join('；') : '';
   }
+  function accountPauseCountdown(account, now=Date.now()){
+    if(!account?.paused)return '';
+    const until=Date.parse(account.paused_until||'');
+    if(!Number.isFinite(until))return '暂停使用中';
+    const remaining=Math.max(0,Math.ceil((until-now)/1000));
+    if(!remaining)return '暂停即将结束';
+    const days=Math.floor(remaining/86400),hours=Math.floor(remaining%86400/3600),minutes=Math.floor(remaining%3600/60),seconds=remaining%60;
+    const pad=value=>String(value).padStart(2,'0');
+    return `暂停倒计时 ${days?`${days}天 `:''}${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  }
+  function updateAccountPauseCountdowns(){
+    const now=Date.now();
+    document.querySelectorAll('[data-account-pause-countdown]').forEach(node=>{
+      const account=state.accounts.find(item=>item.id===node.dataset.accountId);
+      if(account)node.textContent=accountPauseCountdown(account,now);
+    });
+  }
   async function readAccountMethods(id){
     if (readingMethods.has(id)) return;
     readingMethods.add(id);
@@ -634,7 +716,7 @@
       <td class="select-col"><input type="checkbox" class="account-check" value="${esc(a.id)}" aria-label="选择账号 ${esc(a.name)}" onchange="selectAccount(this)" ${state.selectedAccountIds.has(a.id)?'checked':''}></td>
       <td><span class="pill gray">${String(Number(a.sequence)||0).padStart(2,'0')}</span></td>
       <td><div class="account-cell"><div class="account-symbol">${esc((a.name||'DB').slice(0,2))}</div><div class="account-main"><div class="account-name-line"><div class="cell-title">${esc(a.name)}</div>${duplicateIds.has(a.id)?'<span class="pill yellow">豆包号重复</span>':''}</div><div class="cell-sub">豆包号 ${esc(a.doubao_id||'待读取')}</div>${a.note?`<div class="cell-sub">${esc(a.note)}</div>`:''}</div></div></td>
-      <td>${a.login_status==='logged_out'?'<span class="pill red">未登录</span>':a.login_status==='logged_in'?'<span class="pill green">已登录</span>':''}${a.paused?' <span class="pill yellow">已暂停</span>':''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" title="读取豆包号和绑定信息，同时开启图片和视频无水印并确认素材合规承诺" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
+      <td>${a.login_status==='logged_out'?'<span class="pill red">未登录</span>':a.login_status==='logged_in'?'<span class="pill green">已登录</span>':''}${a.paused?' <span class="pill yellow">已暂停</span>':''}${a.paused?`<div class="account-pause-countdown" data-account-pause-countdown data-account-id="${esc(a.id)}">${esc(accountPauseCountdown(a))}</div>`:''}${loginBindingsCell(a)}<div class="row-actions"><button class="btn small" title="读取豆包号和绑定信息，同时开启图片和视频无水印并确认素材合规承诺" onclick="readAccountMethods('${esc(a.id)}')" ${readingMethods.has(a.id)?'disabled':''}>${readingMethods.has(a.id)?'读取中…':'读取'}</button></div></td>
       <td>${a.browser_open?'<span class="pill green">● 窗口已打开</span>':'<span class="pill gray">未打开</span>'}</td>
       <td>${quotaCell(a)}</td><td>${esc(shortDate(a.last_opened_at))}</td>
       <td><div class="row-actions">${a.browser_open?`<button class="btn small" onclick="closeAccount('${esc(a.id)}')">关闭窗口</button>`:`<button class="btn small primary" onclick="openAccount('${esc(a.id)}')">打开豆包</button>`}<button class="btn small ${a.paused?'primary':''}" onclick="toggleAccountPaused('${esc(a.id)}',${Boolean(a.paused)})">${a.paused?'恢复使用':'暂停使用'}</button><button class="btn small ghost" onclick="openAccountSettings('${esc(a.id)}')">设置</button><button class="btn small ghost danger" onclick="deleteAccount('${esc(a.id)}','${esc(a.name)}')">删除</button></div></td>
@@ -923,7 +1005,7 @@
   // 自动刷新：用户正在操作、页面不可见、或上一个请求还没回来时跳过，避免打断操作和堆积请求。
   const AUTO_REFRESH_MS=12000;
   setInterval(()=>{if(autoRefreshPaused())return;refreshAll({silent:true})},AUTO_REFRESH_MS);
-  setInterval(()=>{updateScheduledDispatchCountdown();renderGlobalCountdown()},1000);
+  setInterval(()=>{updateScheduledDispatchCountdown();renderGlobalCountdown();updateAccountPauseCountdowns()},1000);
   setInterval(syncGlobalTimerForm,3000);
   // 切回标签页时立即补一次，不用等下一个周期。
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshAll({silent:true})});

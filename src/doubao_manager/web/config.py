@@ -34,6 +34,7 @@ ROLLING_QUOTA_EXHAUSTED = "ROLLING_VIDEO_QUOTA_EXHAUSTED"
 ROLLING_QUOTA_NOTICE = "当前近 7 天免费额度已用完"
 DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN = r"当前近\s*7\s*天免费额度已用完"
 MODEL_SUBMISSION_UNSUPPORTED = "MODEL_SUBMISSION_UNSUPPORTED"
+ACCOUNT_SWITCH_RULE_MATCHED = "ACCOUNT_SWITCH_RULE_MATCHED"
 # The default keeps the existing model-rejection detection behavior while allowing
 # operators to replace it from the task settings panel.
 DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN = (

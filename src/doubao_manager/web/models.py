@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, model_validator
 
 from .config import (
     DEFAULT_DAILY_QUOTA_DETECTION_PATTERN,
@@ -19,6 +19,7 @@ class VideoRequest(BaseModel):
     _account_switch_detection_pattern: str = PrivateAttr(default="")
     _daily_quota_detection_pattern: str = PrivateAttr(default="")
     _rolling_quota_detection_pattern: str = PrivateAttr(default="")
+    _account_switch_rules: list[dict] = PrivateAttr(default_factory=list)
 
     # 外部 H3 任务可指定稳定 ID（例如 H3 8758 对应 job_8758）。
     job_id: Optional[str] = Field(default=None, pattern=r"^job_[1-9]\d*$", max_length=64)
@@ -133,6 +134,11 @@ class IgnoreQuotaSetting(BaseModel):
 class AccountSwitchSetting(BaseModel):
     detection_pattern: str = Field(min_length=1, max_length=2000)
     max_switches: int = Field(ge=0)
+    rules: list["AccountSwitchRule"] = Field(
+        default_factory=list,
+        max_length=50,
+        validation_alias=AliasChoices("rules", "regex_rules"),
+    )
     daily_quota_detection_pattern: str = Field(
         default=DEFAULT_DAILY_QUOTA_DETECTION_PATTERN, min_length=1, max_length=2000
     )
@@ -156,6 +162,90 @@ class AccountSwitchSetting(BaseModel):
         return self
 
 
+class AccountSwitchRule(BaseModel):
+    """A configurable assistant-reply regex and ordered actions to take on a match."""
+
+    pattern: str = Field(min_length=1, max_length=2000)
+    steps: list["AccountSwitchStep"] = Field(default_factory=list, max_length=20)
+    action: Literal["switch", "pause_then_switch", "pause"] = Field(
+        default="pause_then_switch",
+        validation_alias=AliasChoices("action", "operation"),
+    )
+    pause_seconds: int = Field(
+        default=60,
+        ge=0,
+        le=2_592_000,
+        validation_alias=AliasChoices(
+            "pause_seconds", "pause_duration_seconds", "pause_duration"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_rule(self):
+        import re
+
+        self.pattern = self.pattern.strip()
+        if not self.pattern:
+            raise ValueError("正则表达式不能为空")
+        try:
+            re.compile(self.pattern)
+        except re.error as exc:
+            raise ValueError(f"正则表达式不是有效的正则表达式: {exc}") from exc
+        if self.steps:
+            normalized = [AccountSwitchStep.model_validate(step) for step in self.steps]
+            self.steps = normalized
+        else:
+            if self.action == "pause":
+                self.steps = [
+                    AccountSwitchStep(operation="pause", pause_seconds=self.pause_seconds)
+                ]
+            elif self.action == "switch":
+                self.steps = [AccountSwitchStep(operation="switch")]
+            else:
+                self.steps = [
+                    AccountSwitchStep(operation="pause", pause_seconds=self.pause_seconds),
+                    AccountSwitchStep(operation="switch"),
+                ]
+        if not self.steps:
+            raise ValueError("至少需要设置一个操作步骤")
+        pause_total = sum(
+            step.pause_seconds for step in self.steps if step.operation == "pause"
+        )
+        has_pause = pause_total > 0
+        has_switch = any(step.operation == "switch" for step in self.steps)
+        if not has_pause and not has_switch:
+            raise ValueError("至少需要设置一个有效的操作步骤")
+        self.pause_seconds = pause_total
+        self.action = (
+            "pause_then_switch" if has_pause and has_switch
+            else "pause" if has_pause else "switch"
+        )
+        return self
+
+
+class AccountSwitchStep(BaseModel):
+    operation: Literal["pause", "switch"] = Field(
+        default="switch",
+        validation_alias=AliasChoices("operation", "action"),
+    )
+    pause_seconds: int = Field(
+        default=0,
+        ge=0,
+        le=2_592_000,
+        validation_alias=AliasChoices(
+            "pause_seconds", "pause_duration_seconds", "pause_duration"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_step(self):
+        if self.operation == "pause" and self.pause_seconds <= 0:
+            raise ValueError("暂停步骤必须设置大于 0 秒的暂停时长")
+        if self.operation == "switch":
+            self.pause_seconds = 0
+        return self
+
+
 class ConfirmationSendRequest(BaseModel):
     preset_id: str = Field(min_length=1, max_length=80)
 
@@ -166,6 +256,14 @@ class QueueAccountRequest(BaseModel):
 
 
 class ReviewNeeded(Exception):
-    def __init__(self, code: str, message: str, pause_until: str = ""):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        pause_until: str = "",
+        pause_seconds: int = 0,
+        action: str = "",
+    ):
         self.code, self.message, self.pause_until = code, message, pause_until
+        self.pause_seconds, self.action = max(0, int(pause_seconds or 0)), action
         super().__init__(message)

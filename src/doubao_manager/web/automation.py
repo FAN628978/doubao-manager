@@ -45,6 +45,7 @@ from .config import (
     MAX_IMAGE,
     MAX_VIDEO,
     MODEL_SUBMISSION_UNSUPPORTED,
+    ACCOUNT_SWITCH_RULE_MATCHED,
     MENTION_RE,
     MODES,
     REAL_CHAT_URL,
@@ -659,6 +660,7 @@ async def read_state(
     detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN,
     daily_quota_detection_pattern: str = DEFAULT_DAILY_QUOTA_DETECTION_PATTERN,
     rolling_quota_detection_pattern: str = DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN,
+    account_switch_rules: list[dict] | None = None,
 ):
     """UI-only snapshot. Multiple historical videos may coexist with a new result.
 
@@ -701,11 +703,27 @@ async def read_state(
       const hasQuotaNotice = value => matchesPattern(cfg.dailyQuotaDetectionPattern, value);
       const hasRollingQuotaNotice = value => matchesPattern(cfg.rollingQuotaDetectionPattern, value);
       let unsupportedModelSubmission = false;
+      let matchedAccountRule = null;
       try {
         // Assistant replies often put the model name, refusal and operation on
         // separate lines. Test the compact form as well so `.*` in a configured
         // pattern is not stopped by a newline.
         unsupportedModelSubmission = matchesPattern(cfg.accountSwitchDetectionPattern, lastText);
+        const rules = Array.isArray(cfg.accountSwitchRules) ? cfg.accountSwitchRules : [];
+        for (let index = 0; index < rules.length; index += 1) {
+          const rule = rules[index] || {};
+          if (matchesPattern(rule.pattern, lastText)) {
+            const legacyAction = rule.action || 'pause_then_switch';
+            const legacyPause = Number(rule.pause_seconds) || 0;
+            const steps = Array.isArray(rule.steps) && rule.steps.length ? rule.steps :
+              (legacyAction === 'switch' ? [{operation: 'switch'}] :
+               legacyAction === 'pause' ? [{operation: 'pause', pause_seconds: legacyPause}] :
+               [{operation: 'pause', pause_seconds: legacyPause}, {operation: 'switch'}]);
+            matchedAccountRule = {index, action: legacyAction, pause_seconds: legacyPause,
+              steps, pattern: String(rule.pattern || '')};
+            break;
+          }
+        }
       } catch (_) {
         // The API validates the setting. Keep a page snapshot usable if a stale
         // setting was written by an older client or a manual database edit.
@@ -729,7 +747,7 @@ async def read_state(
       return {videoUrls, videoUrl: videoUrls.at(-1) || null, url: location.href, text,
         messageCount: messages.length, lastMessageText: lastText.slice(-2000), videoCards: cards, dailyQuotaExhausted,
         rollingQuotaExhausted, quotaResumeText: quotaResumeMatch ? quotaResumeMatch[0] : '',
-        unsupportedModelSubmission,
+        unsupportedModelSubmission, matchedAccountRule,
         awaitingConfirm: new RegExp(cfg.confirmAsk).test(scope) && !cards,
         asksToStartVideo: /确认后[，,]?我再开始生成视频|是否.{0,12}开始生成视频/.test(lastText.replace(/\s+/g, '')),
         replyStreaming: !!document.querySelector('[data-testid="chat_input_stop_button"],button[aria-label="停止回答"]')?.getClientRects().length,
@@ -749,7 +767,8 @@ async def read_state(
            "rollingQuotaNotice": ROLLING_QUOTA_NOTICE,
            "accountSwitchDetectionPattern": detection_pattern or DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN,
            "dailyQuotaDetectionPattern": daily_quota_detection_pattern or DEFAULT_DAILY_QUOTA_DETECTION_PATTERN,
-           "rollingQuotaDetectionPattern": rolling_quota_detection_pattern or DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN})
+           "rollingQuotaDetectionPattern": rolling_quota_detection_pattern or DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN,
+           "accountSwitchRules": account_switch_rules or []})
 
 
 async def read_state_for_detection(
@@ -757,24 +776,27 @@ async def read_state_for_detection(
     detection_pattern: str,
     daily_quota_detection_pattern: str = DEFAULT_DAILY_QUOTA_DETECTION_PATTERN,
     rolling_quota_detection_pattern: str = DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN,
+    account_switch_rules: list[dict] | None = None,
 ):
     """Keep the one-argument call shape for integrations that replace read_state."""
     if (
         detection_pattern == DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN
         and daily_quota_detection_pattern == DEFAULT_DAILY_QUOTA_DETECTION_PATTERN
         and rolling_quota_detection_pattern == DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN
+        and not account_switch_rules
     ):
         return await read_state(page)
     if (
         daily_quota_detection_pattern == DEFAULT_DAILY_QUOTA_DETECTION_PATTERN
         and rolling_quota_detection_pattern == DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN
     ):
-        return await read_state(page, detection_pattern)
+        return await read_state(page, detection_pattern, account_switch_rules=account_switch_rules)
     return await read_state(
         page,
         detection_pattern,
         daily_quota_detection_pattern,
         rolling_quota_detection_pattern,
+        account_switch_rules,
     )
 
 
@@ -823,6 +845,52 @@ def check_unsupported_model_submission(state):
             MODEL_SUBMISSION_UNSUPPORTED,
             "豆包回复无法直接执行 Seedance 2.0 Fast 视频生成提交",
         )
+
+
+def check_account_switch_rule(state):
+    """Raise a review signal for a user-configured assistant reply rule."""
+    matched = state.get("matchedAccountRule")
+    if not matched:
+        return
+    raw_steps = matched.get("steps") or []
+    if not raw_steps:
+        legacy_action = str(matched.get("action") or "pause_then_switch")
+        try:
+            legacy_pause = max(0, int(matched.get("pause_seconds") or 0))
+        except (TypeError, ValueError):
+            legacy_pause = 0
+        raw_steps = (
+            [{"operation": "switch"}] if legacy_action == "switch" else
+            [{"operation": "pause", "pause_seconds": legacy_pause}] if legacy_action == "pause" else
+            [{"operation": "pause", "pause_seconds": legacy_pause}, {"operation": "switch"}]
+        )
+    pause_seconds = 0
+    has_switch = False
+    for step in raw_steps:
+        operation = str(step.get("operation") or step.get("action") or "")
+        if operation == "switch":
+            has_switch = True
+        elif operation == "pause":
+            try:
+                pause_seconds += max(0, int(step.get("pause_seconds") or 0))
+            except (TypeError, ValueError):
+                continue
+    has_pause = pause_seconds > 0
+    if not has_pause and not has_switch:
+        return
+    action = "pause_then_switch" if has_pause and has_switch else "pause" if has_pause else "switch"
+    if action == "pause":
+        message = f"匹配正则动作，已暂停当前账号 {pause_seconds} 秒"
+    elif action == "pause_then_switch":
+        message = f"匹配正则动作，先执行 {pause_seconds} 秒暂停步骤后自动换号"
+    else:
+        message = "匹配正则动作，正在自动换号"
+    raise ReviewNeeded(
+        ACCOUNT_SWITCH_RULE_MATCHED,
+        message,
+        pause_seconds=pause_seconds,
+        action=action,
+    )
 
 
 async def read_composer_state(page):
@@ -1237,7 +1305,8 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
                           timeout_seconds=900, *, submitted_at=None,
                           detection_pattern: str = DEFAULT_ACCOUNT_SWITCH_DETECTION_PATTERN,
                           daily_quota_detection_pattern: str = DEFAULT_DAILY_QUOTA_DETECTION_PATTERN,
-                          rolling_quota_detection_pattern: str = DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN):
+                          rolling_quota_detection_pattern: str = DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN,
+                          account_switch_rules: list[dict] | None = None):
     baseline_cards = int(initial.get("videoCards") or 0)
     known_urls = set(initial.get("videoUrls") or [initial.get("videoUrl")]) - {None}
     started_at = asyncio.get_running_loop().time()
@@ -1249,12 +1318,12 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
     while asyncio.get_running_loop().time() < deadline:
         s = await read_state_for_detection(
             page, detection_pattern, daily_quota_detection_pattern,
-            rolling_quota_detection_pattern,
+            rolling_quota_detection_pattern, account_switch_rules,
         )
         if await dismiss_blocking_dialogs(page):
             s = await read_state_for_detection(
                 page, detection_pattern, daily_quota_detection_pattern,
-                rolling_quota_detection_pattern,
+                rolling_quota_detection_pattern, account_switch_rules,
             )
         t = s["text"]
         if re.search(r"登录后才能|请先登录|扫码登录", t):
@@ -1262,6 +1331,8 @@ async def wait_for_result(page, initial, target, on_status, confirmation_text: s
         if re.search(r"人机验证|安全验证|验证码|captcha", t, re.I):
             raise ReviewNeeded("VERIFICATION_REQUIRED", "页面要求人工验证")
         if int(s.get("videoCards") or 0) <= baseline_cards:
+            if s.get("matchedAccountRule") and has_new_idle_reply(s, initial):
+                check_account_switch_rule(s)
             check_daily_video_quota(
                 s, daily_quota_detection_pattern, rolling_quota_detection_pattern
             )
@@ -1350,6 +1421,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         getattr(req, "_rolling_quota_detection_pattern", "")
         or DEFAULT_ROLLING_QUOTA_DETECTION_PATTERN
     )
+    account_switch_rules = getattr(req, "_account_switch_rules", []) or []
     page = await ctx.new_page()  # New tab ensures previous videos not attributed to this job.
     try:
         await page.bring_to_front()
@@ -1384,7 +1456,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         await page.wait_for_timeout(1200)
         baseline = await read_state_for_detection(
             page, detection_pattern, daily_quota_detection_pattern,
-            rolling_quota_detection_pattern,
+            rolling_quota_detection_pattern, account_switch_rules,
         )
         if re.search(r"登录后才能|请先登录|扫码登录", baseline["text"]):
             raise ReviewNeeded("LOGIN_REQUIRED", "请在浏览器内人工登录")
@@ -1398,7 +1470,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         if await dismiss_blocking_dialogs(page):
             baseline = await read_state_for_detection(
                 page, detection_pattern, daily_quota_detection_pattern,
-                rolling_quota_detection_pattern,
+                rolling_quota_detection_pattern, account_switch_rules,
             )
         if creation_entry:
             await enter_creation_video_mode(page)
@@ -1430,7 +1502,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
         before_submit = await read_composer_state(page)
         initial = await read_state_for_detection(
             page, detection_pattern, daily_quota_detection_pattern,
-            rolling_quota_detection_pattern,
+            rolling_quota_detection_pattern, account_switch_rules,
         )
         check_daily_video_quota(
             initial, daily_quota_detection_pattern, rolling_quota_detection_pattern
@@ -1460,7 +1532,7 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
             await page.wait_for_timeout(250)
             after = await read_state_for_detection(
                 page, detection_pattern, daily_quota_detection_pattern,
-                rolling_quota_detection_pattern,
+                rolling_quota_detection_pattern, account_switch_rules,
             )
             check_daily_video_quota(
                 after, daily_quota_detection_pattern, rolling_quota_detection_pattern
@@ -1489,7 +1561,8 @@ async def perform(ctx, req: VideoRequest, assets: dict[str, Path], target: Path,
             timeout_seconds=float(os.getenv("DOUBAO_RESULT_TIMEOUT", "900")), submitted_at=submitted_at,
             detection_pattern=detection_pattern,
             daily_quota_detection_pattern=daily_quota_detection_pattern,
-            rolling_quota_detection_pattern=rolling_quota_detection_pattern)
+            rolling_quota_detection_pattern=rolling_quota_detection_pattern,
+            account_switch_rules=account_switch_rules)
         if close_on_success:
             try:
                 await page.close()
